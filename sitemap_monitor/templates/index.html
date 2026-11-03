@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>站点地图新增路由监测器</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <p class="eyebrow">SITEMAP WATCH</p>
+      <h1>新增路由监测器</h1>
+      <p class="intro">配置网站的站点地图，抓取并查看各网站每天新增的路由。</p>
+    </header>
+    <section class="card site-management">
+      <div class="section-heading"><div><h2>监控网站</h2><p class="muted">填写网站名称和完整的 Sitemap URL。</p></div><button id="crawl-all-button" type="button">抓取全部启用网站</button></div>
+      <form id="site-form" class="site-form">
+        <label>网站名称<input id="site-name" name="name" required maxlength="120" placeholder="例如：Genematic"></label>
+        <label>Sitemap URL<input id="site-sitemap-url" name="sitemap_url" type="url" required placeholder="https://example.com/sitemap.xml"></label>
+        <div class="form-actions"><button id="site-save-button" type="submit">添加网站</button><button id="site-cancel-button" class="secondary hidden" type="button">取消编辑</button></div>
+      </form>
+      <div id="site-cards" class="site-cards" aria-label="已配置网站"></div>
+    </section>
+    <section class="hero card">
+      <div>
+        <p id="selected-site-name" class="selected-site">请选择网站</p>
+        <p class="label">最近一次抓取</p>
+        <p id="latest-time" class="metric">尚未抓取</p>
+        <p id="latest-status" class="muted">建立首次基线后，后续才会显示新增路由。</p>
+      </div>
+      <button id="crawl-button" type="button" disabled>抓取当前网站</button>
+    </section>
+    <section id="notice" class="notice hidden" role="status"></section>
+    <section class="stats">
+      <article class="card"><p class="label">URL 总数</p><p id="total-urls" class="metric">—</p></article>
+      <article class="card"><p class="label">本次新增</p><p id="new-urls" class="metric">—</p></article>
+      <article class="card"><p class="label">抓取状态</p><p id="status" class="metric">—</p></article>
+    </section>
+    <section class="content-grid">
+      <section class="card history"><h2>抓取历史</h2><div id="history-list" class="history-list"><p class="muted">请选择网站。</p></div></section>
+      <section class="card results">
+        <div class="result-title"><div><h2>新增路由</h2><p id="result-caption" class="muted">选择一条抓取记录查看详情。</p></div><a id="export-link" class="hidden">导出 CSV</a></div>
+        <div id="filters" class="filters hidden">
+          <input id="url-filter" type="search" placeholder="搜索 URL" aria-label="搜索 URL">
+          <select id="group-filter" aria-label="按路径分组筛选"><option value="">所有路径分组</option></select>
+          <button id="clear-filters" type="button">重置筛选</button>
+          <span id="filter-summary" class="muted"></span>
+        </div>
+        <div class="table-wrap"><table><thead><tr><th>分组</th><th>URL</th><th>最后更新</th><th>频率</th><th>优先级</th><th></th></tr></thead><tbody id="result-rows"><tr><td colspan="6" class="empty">暂无可显示的新增 URL。</td></tr></tbody></table></div>
+      </section>
+    </section>
+    <section class="card template-reports" aria-labelledby="template-reports-heading">
+      <div class="section-heading"><div><h2 id="template-reports-heading">模板报告</h2><p class="muted">查看已生成的分析结果。请在 ChatGPT/Codex 中运行模板分析。</p></div><span class="badge">只读报告</span></div>
+      <div class="template-report-grid">
+        <div id="template-report-list" class="template-report-list" aria-label="模板报告历史"><p class="muted">正在加载报告…</p></div>
+        <div class="template-report-detail">
+          <p id="template-report-caption" class="muted" role="status">选择一份报告查看排序结果。</p>
+          <div class="table-wrap"><table class="template-report-table"><thead><tr><th scope="col">排名</th><th scope="col">模板 URL</th><th scope="col">重复站点数</th><th scope="col">最新 lastmod</th><th scope="col">来源网站</th></tr></thead><tbody id="template-report-rows"><tr><td colspan="5" class="empty">暂无模板报告。请在 ChatGPT/Codex 中运行模板分析。</td></tr></tbody></table></div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

@@ -1,0 +1,237 @@
+import asyncio
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from mcp.shared.memory import create_connected_server_and_client_session
+
+from sitemap_monitor.service import SitemapMonitor
+
+
+def test_readme_documents_local_mcp_and_secure_tunnel():
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    assert "sitemap_monitor.mcp_server" in readme
+    assert "Secure MCP Tunnel" in readme
+
+
+def test_server_registers_exactly_five_controlled_tools(tmp_path):
+    from sitemap_monitor.mcp_server import create_mcp_server
+
+    server = create_mcp_server(tmp_path / "monitor.db")
+    tools = asyncio.run(server.list_tools())
+
+    assert server.name == "sitemap-template-monitor"
+    assert {tool.name for tool in tools} == {
+        "refresh_sites_if_needed", "get_recent_template_candidates",
+        "save_template_report", "list_template_reports", "get_template_report",
+    }
+    assert len(tools) == 5
+    schemas = {tool.name: tool.inputSchema for tool in tools}
+    assert schemas["refresh_sites_if_needed"]["properties"] == {}
+    assert schemas["list_template_reports"]["properties"] == {}
+    assert set(schemas["get_recent_template_candidates"]["properties"]) == {"days"}
+    assert schemas["get_recent_template_candidates"]["properties"]["days"]["default"] == 3
+    assert set(schemas["save_template_report"]["properties"]) == {
+        "candidate_batch_id", "summary", "refresh_summary", "labels", "items",
+    }
+    assert set(schemas["get_template_report"]["properties"]) == {"report_id"}
+    json.dumps([tool.model_dump(mode="json") for tool in tools], allow_nan=False)
+
+
+@pytest.fixture
+def configured_monitor(tmp_path, monkeypatch):
+    lastmod = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    payload = f'''<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+        <url><loc>https://example.com/templates/shared</loc><lastmod>{lastmod}</lastmod></url>
+    </urlset>'''
+
+    def fetch(_monitor, url):
+        if url == "https://bad.example/sitemap.xml":
+            raise OSError("fixture sitemap unavailable")
+        return payload
+
+    # Replace only external fetching; all crawling, storage and validation stay real.
+    monkeypatch.setattr(SitemapMonitor, "_fetch_sitemap", fetch)
+    database = tmp_path / "monitor.db"
+    monitor = SitemapMonitor(database)
+    return database, monitor, lastmod
+
+
+async def call_json(client, name, arguments=None):
+    result = await client.call_tool(name, arguments or {})
+    assert result.isError is False, result.content
+    json.dumps(result.model_dump(mode="json"), allow_nan=False)
+    structured = result.structuredContent
+    # SDK 1.x sends plain dict returns as JSON text; lists/optional dicts have
+    # a structured {"result": ...} envelope. Accept both SDK representations.
+    if structured is None:
+        assert len(result.content) == 1
+        return json.loads(result.content[0].text)
+    return structured["result"] if set(structured) == {"result"} else structured
+
+
+def test_refresh_tool_returns_refreshed_skipped_and_failed_sites(configured_monitor):
+    from sitemap_monitor.mcp_server import create_mcp_server
+
+    database, monitor, _ = configured_monitor
+    good = monitor.list_sites()[0]
+    bad = monitor.create_site("Bad", "https://bad.example/sitemap.xml")
+    disabled = monitor.create_site("Disabled", "https://disabled.example/sitemap.xml")
+    monitor.update_site(disabled["id"], disabled["name"], disabled["sitemap_url"], False)
+
+    async def scenario():
+        async with create_connected_server_and_client_session(create_mcp_server(database)) as client:
+            first = await call_json(client, "refresh_sites_if_needed")
+            second = await call_json(client, "refresh_sites_if_needed")
+        assert [(row["site_id"], row["status"]) for row in first] == [
+            (good["id"], "refreshed"), (bad["id"], "failed"),
+        ]
+        assert first[0]["crawl_status"] == "success"
+        assert first[1]["error_message"] == "fixture sitemap unavailable"
+        assert second[0] == {"site_id": good["id"], "status": "skipped"}
+        assert second[1]["status"] == "failed"
+        assert len(monitor.list_crawls()) == 3
+
+    asyncio.run(scenario())
+
+
+def test_candidate_tool_returns_distinct_persisted_batch_ids(configured_monitor):
+    from sitemap_monitor.mcp_server import create_mcp_server
+
+    database, monitor, lastmod = configured_monitor
+
+    async def scenario():
+        async with create_connected_server_and_client_session(create_mcp_server(str(database))) as client:
+            await call_json(client, "refresh_sites_if_needed")
+            first = await call_json(client, "get_recent_template_candidates")
+            second = await call_json(client, "get_recent_template_candidates", {"days": 1})
+        assert isinstance(first["candidate_batch_id"], str)
+        assert len(first["candidate_batch_id"]) >= 24
+        assert first["candidate_batch_id"] != second["candidate_batch_id"]
+        assert first["candidates"] == [{
+            "site_id": monitor.list_sites()[0]["id"], "site_name": "Genematic",
+            "crawl_id": monitor.list_crawls()[0]["id"],
+            "url": "https://example.com/templates/shared",
+            "normalized_url": "https://example.com/templates/shared",
+            "lastmod": lastmod, "path_group": "templates", "label": None,
+        }]
+        assert datetime.fromisoformat(first["window_end"]) - datetime.fromisoformat(first["window_start"]) == timedelta(days=3)
+        assert datetime.fromisoformat(second["window_end"]) - datetime.fromisoformat(second["window_start"]) == timedelta(days=1)
+        with sqlite3.connect(database) as connection:
+            assert {row[0] for row in connection.execute("SELECT id FROM mcp_candidate_batches")} == {
+                first["candidate_batch_id"], second["candidate_batch_id"],
+            }
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("days", [0, 31, True])
+def test_candidate_tool_rejects_invalid_days_as_mcp_error(tmp_path, days):
+    from sitemap_monitor.mcp_server import create_mcp_server
+
+    async def scenario():
+        async with create_connected_server_and_client_session(create_mcp_server(tmp_path / "monitor.db")) as client:
+            result = await client.call_tool("get_recent_template_candidates", {"days": days})
+        assert result.isError is True
+        assert "days" in result.content[0].text
+
+    asyncio.run(scenario())
+
+
+def report_arguments(batch):
+    candidate = batch["candidates"][0]
+    return {
+        "candidate_batch_id": batch["candidate_batch_id"], "summary": "Agent selected one template.",
+        "refresh_summary": [{"site_id": candidate["site_id"], "status": "refreshed"}],
+        "labels": [{"normalized_url": candidate["normalized_url"], "label": "template"}],
+        "items": [{
+            "position": 1, "normalized_url": candidate["normalized_url"],
+            "duplicate_site_count": 1, "latest_lastmod": candidate["lastmod"],
+            "analysis_note": "Selected by the Agent.",
+            "sources": [{key: candidate[key] for key in
+                         ("site_id", "normalized_url", "crawl_id", "url", "lastmod")}],
+        }],
+    }
+
+
+@pytest.mark.parametrize("invalid", ["unknown_batch", "wrong_count"])
+def test_save_tool_returns_clear_service_error_without_writes(configured_monitor, invalid):
+    from sitemap_monitor.mcp_server import create_mcp_server
+
+    database, monitor, _ = configured_monitor
+
+    async def scenario():
+        async with create_connected_server_and_client_session(create_mcp_server(database)) as client:
+            await call_json(client, "refresh_sites_if_needed")
+            batch = await call_json(client, "get_recent_template_candidates")
+            arguments = report_arguments(batch)
+            if invalid == "unknown_batch":
+                arguments["candidate_batch_id"] = "unknown-batch"
+                expected = "Unknown candidate batch."
+            else:
+                arguments["items"][0]["duplicate_site_count"] = 2
+                expected = "duplicate_site_count must equal the number of unique source sites."
+            result = await client.call_tool("save_template_report", arguments)
+            assert result.isError is True
+            assert expected in result.content[0].text
+            assert await call_json(client, "list_template_reports") == []
+        with sqlite3.connect(database) as connection:
+            assert connection.execute("SELECT COUNT(*) FROM url_analysis_tags").fetchone()[0] == 0
+        assert monitor.list_template_reports() == []
+
+    asyncio.run(scenario())
+
+
+def test_report_tools_round_trip_persisted_detail_and_missing_report(configured_monitor):
+    from sitemap_monitor.mcp_server import create_mcp_server
+
+    database, monitor, lastmod = configured_monitor
+
+    async def scenario():
+        async with create_connected_server_and_client_session(create_mcp_server(database)) as client:
+            assert await call_json(client, "list_template_reports") == []
+            await call_json(client, "refresh_sites_if_needed")
+            batch = await call_json(client, "get_recent_template_candidates")
+            saved = await call_json(client, "save_template_report", report_arguments(batch))
+        async with create_connected_server_and_client_session(create_mcp_server(database)) as client:
+            detail = await call_json(client, "get_template_report", {"report_id": saved["id"]})
+            listing = await call_json(client, "list_template_reports")
+            missing = await call_json(client, "get_template_report", {"report_id": 999999})
+        assert detail == saved
+        assert missing is None
+        assert listing == [{key: value for key, value in saved.items() if key != "items"}]
+        assert saved["candidate_batch_id"] == batch["candidate_batch_id"]
+        assert saved["summary"] == "Agent selected one template."
+        assert saved["item_count"] == 1
+        item = saved["items"][0]
+        assert item["position"] == 1
+        assert item["normalized_url"] == "https://example.com/templates/shared"
+        assert item["duplicate_site_count"] == 1
+        assert item["latest_lastmod"] == lastmod
+        assert item["analysis_note"] == "Selected by the Agent."
+        assert item["label_reused"] is False
+        assert item["sources"][0]["site_name"] == "Genematic"
+        assert item["sources"][0]["lastmod"] == lastmod
+        assert monitor.get_template_report(saved["id"]) == saved
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("database_option", [None, "custom/monitor.db"])
+def test_main_selects_database_and_starts_only_stdio(tmp_path, monkeypatch, database_option):
+    from mcp.server.fastmcp import FastMCP
+    from sitemap_monitor.mcp_server import main
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["sitemap-monitor"] + (
+        ["--database", database_option] if database_option is not None else []
+    ))
+    transports = []
+    monkeypatch.setattr(FastMCP, "run", lambda self, **kwargs: transports.append(kwargs))
+
+    main()
+
+    assert transports == [{"transport": "stdio"}]
+    assert (tmp_path / (database_option or "data/monitor.db")).is_file()

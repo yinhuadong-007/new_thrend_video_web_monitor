@@ -1,0 +1,453 @@
+const button = document.querySelector('#crawl-button');
+const crawlAllButton = document.querySelector('#crawl-all-button');
+const siteForm = document.querySelector('#site-form');
+const siteName = document.querySelector('#site-name');
+const siteSitemapUrl = document.querySelector('#site-sitemap-url');
+const siteSaveButton = document.querySelector('#site-save-button');
+const siteCancelButton = document.querySelector('#site-cancel-button');
+const siteCards = document.querySelector('#site-cards');
+const notice = document.querySelector('#notice');
+const historyList = document.querySelector('#history-list');
+const rows = document.querySelector('#result-rows');
+const exportLink = document.querySelector('#export-link');
+const filters = document.querySelector('#filters');
+const urlFilter = document.querySelector('#url-filter');
+const groupFilter = document.querySelector('#group-filter');
+const filterSummary = document.querySelector('#filter-summary');
+const templateReportList = document.querySelector('#template-report-list');
+const templateReportRows = document.querySelector('#template-report-rows');
+const templateReportCaption = document.querySelector('#template-report-caption');
+
+let templateReports = [];
+let selectedTemplateReportId = null;
+let templateReportRequestSequence = 0;
+
+let sites = [];
+let siteHistories = new Map();
+let selectedSiteId = null;
+let selectedCrawlId = null;
+let currentDetails = [];
+let editingSiteId = null;
+let crawlingSiteId = null;
+let crawlingAll = false;
+let draggingSiteId = null;
+let reorderingSites = false;
+let detailRequestSequence = 0;
+let historyRequestSequence = 0;
+
+const displayTime = value => value ? new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '尚未抓取';
+const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+
+async function requestJson(url, options) {
+  const response = await fetch(url, options);
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || `请求失败（${response.status}）。`);
+  return body;
+}
+
+function showNotice(message, error = false) {
+  notice.textContent = message;
+  notice.className = `notice ${error ? 'error' : ''}`;
+}
+
+function resetSummary(message = '选择一条抓取记录查看详情。') {
+  detailRequestSequence += 1;
+  document.querySelector('#latest-time').textContent = '尚未抓取';
+  document.querySelector('#latest-status').textContent = '首次抓取会建立该网站的基线。';
+  document.querySelector('#total-urls').textContent = '—';
+  document.querySelector('#new-urls').textContent = '—';
+  document.querySelector('#status').textContent = '—';
+  document.querySelector('#result-caption').textContent = message;
+  selectedCrawlId = null;
+  currentDetails = [];
+  exportLink.classList.add('hidden');
+  exportLink.removeAttribute('href');
+  filters.classList.add('hidden');
+  urlFilter.value = '';
+  groupFilter.innerHTML = '<option value="">所有路径分组</option>';
+  filterSummary.textContent = '';
+  rows.innerHTML = '<tr><td colspan="6" class="empty">暂无可显示的新增 URL。</td></tr>';
+}
+
+function setSummary(crawl) {
+  document.querySelector('#latest-time').textContent = displayTime(crawl.finished_at || crawl.started_at);
+  document.querySelector('#total-urls').textContent = crawl.total_urls;
+  document.querySelector('#new-urls').textContent = crawl.new_urls;
+  document.querySelector('#status').textContent = crawl.status === 'success' ? (crawl.is_baseline ? '基线已建立' : '成功') : '失败';
+  document.querySelector('#latest-status').textContent = crawl.status === 'failed' ? (crawl.error_message || '抓取失败。') : (crawl.is_baseline ? '首次抓取已作为基线保存。' : `本次发现 ${crawl.new_urls} 个新增路由。`);
+}
+
+function renderSiteCards(items) {
+  if (!items.length) {
+    siteCards.innerHTML = '<p class="muted">还没有配置网站，请先填写上方表单。</p>';
+    return;
+  }
+  siteCards.innerHTML = items.map(site => {
+    const latest = (siteHistories.get(site.id) || [])[0];
+    const status = !latest ? '尚未抓取' : latest.status === 'failed' ? '失败' : latest.is_baseline ? '基线已建立' : '成功';
+    const counts = latest ? `URL ${latest.total_urls} · 新增 ${latest.new_urls}` : '暂无数据';
+    const error = latest?.status === 'failed' ? `<p class="site-error">${escapeHtml(latest.error_message || '抓取失败。')}</p>` : '';
+    const busy = crawlingAll || crawlingSiteId === site.id;
+    return `<article class="site-card ${site.id === selectedSiteId ? 'selected' : ''} ${site.enabled ? '' : 'disabled'}" data-site-id="${site.id}" draggable="${!busy && !reorderingSites}">
+      <div class="site-card-top"><div class="site-title"><button type="button" class="drag-handle" data-drag-handle aria-label="拖动排序 ${escapeHtml(site.name)}" title="拖动排序">⠿</button><h3>${escapeHtml(site.name)}</h3></div><span class="site-status">${site.enabled ? status : '已停用'}</span></div>
+      <p class="site-url" title="${escapeHtml(site.sitemap_url)}">${escapeHtml(site.sitemap_url)}</p>
+      <p class="site-counts">${counts}</p>${error}
+      <div class="site-actions">
+        <button type="button" class="secondary" data-action="select">查看</button>
+        <button type="button" data-action="crawl" ${!site.enabled || busy ? 'disabled' : ''}>${busy ? '抓取中…' : '抓取'}</button>
+        <button type="button" class="secondary" data-action="edit">编辑</button>
+        <button type="button" class="secondary" data-action="toggle">${site.enabled ? '停用' : '启用'}</button>
+        <button type="button" class="secondary card-move" data-action="move-up" ${sites.indexOf(site) === 0 || busy ? 'disabled' : ''}>上移</button>
+        <button type="button" class="secondary card-move" data-action="move-down" ${sites.indexOf(site) === sites.length - 1 || busy ? 'disabled' : ''}>下移</button>
+        <button type="button" class="danger-button" data-action="delete">删除</button>
+      </div>
+    </article>`;
+  }).join('');
+}
+
+function updateCrawlButtons() {
+  button.disabled = selectedSiteId === null || crawlingAll || crawlingSiteId !== null || !sites.find(site => site.id === selectedSiteId)?.enabled;
+  button.textContent = crawlingSiteId === selectedSiteId ? '正在抓取…' : '抓取当前网站';
+  crawlAllButton.disabled = crawlingAll || crawlingSiteId !== null || !sites.some(site => site.enabled);
+  crawlAllButton.textContent = crawlingAll ? '正在抓取全部…' : '抓取全部启用网站';
+  renderSiteCards(sites);
+}
+
+async function loadSites(preferredSiteId = selectedSiteId) {
+  sites = await requestJson('/api/sites');
+  const histories = await Promise.all(sites.map(site => requestJson(`/api/sites/${site.id}/crawls`)));
+  siteHistories = new Map(sites.map((site, index) => [site.id, histories[index]]));
+  updateCrawlButtons();
+  const target = sites.find(site => site.id === preferredSiteId) || sites[0];
+  if (target) await selectSite(target.id);
+  else {
+    selectedSiteId = null;
+    document.querySelector('#selected-site-name').textContent = '请选择网站';
+    historyList.innerHTML = '<p class="muted">请选择网站。</p>';
+    resetSummary();
+    updateCrawlButtons();
+  }
+}
+
+async function selectSite(siteId) {
+  const site = sites.find(item => item.id === siteId);
+  if (!site) return;
+  const changed = selectedSiteId !== siteId;
+  selectedSiteId = siteId;
+  document.querySelector('#selected-site-name').textContent = site.name;
+  if (changed) resetSummary();
+  updateCrawlButtons();
+  await loadHistory(siteId);
+}
+
+async function loadHistory(siteId = selectedSiteId) {
+  if (siteId === null) return;
+  const historySequence = ++historyRequestSequence;
+  const selectionSequence = detailRequestSequence;
+  const crawls = await requestJson(`/api/sites/${siteId}/crawls`);
+  if (siteId !== selectedSiteId || historySequence !== historyRequestSequence) return;
+  siteHistories.set(siteId, crawls);
+  renderSiteCards(sites);
+  if (!crawls.length) {
+    historyList.innerHTML = '<p class="muted">这个网站还没有抓取记录。</p>';
+    if (selectionSequence === detailRequestSequence) resetSummary('抓取这个网站后，这里会显示新增路由。');
+    return;
+  }
+  historyList.innerHTML = crawls.map(crawl => `<button type="button" class="history-item ${crawl.id === selectedCrawlId ? 'active' : ''}" data-id="${crawl.id}"><strong>${displayTime(crawl.finished_at || crawl.started_at)}</strong><span>${crawl.status === 'success' ? (crawl.is_baseline ? '基线' : `新增 ${crawl.new_urls}`) : '失败'}</span></button>`).join('');
+  if (selectionSequence === detailRequestSequence) await selectCrawl(crawls[0].id, siteId);
+}
+
+async function selectCrawl(crawlId, siteId = selectedSiteId) {
+  if (siteId === null || siteId !== selectedSiteId) return;
+  const requestSequence = ++detailRequestSequence;
+  selectedCrawlId = crawlId;
+  historyList.querySelectorAll('.history-item').forEach(item => item.classList.toggle('active', Number(item.dataset.id) === crawlId));
+  try {
+    const crawl = await requestJson(`/api/sites/${siteId}/crawls/${crawlId}`);
+    if (requestSequence !== detailRequestSequence || siteId !== selectedSiteId || selectedCrawlId !== crawlId) return;
+    setSummary(crawl);
+    renderRows(crawl);
+  } catch (error) {
+    if (requestSequence === detailRequestSequence && siteId === selectedSiteId && selectedCrawlId === crawlId) showNotice(error.message, true);
+  }
+}
+
+function renderRows(crawl) {
+  currentDetails = crawl.new_url_details || [];
+  const details = currentDetails;
+  document.querySelector('#result-caption').textContent = crawl.status === 'failed' ? (crawl.error_message || '抓取失败。') : crawl.is_baseline ? `基线包含 ${details.length} 个 URL；首次抓取不将它们计为新增。` : `抓取于 ${displayTime(crawl.finished_at)}，发现 ${details.length} 个新增 URL。`;
+  exportLink.classList.toggle('hidden', crawl.status !== 'success');
+  exportLink.href = `/api/sites/${selectedSiteId}/crawls/${crawl.id}/export.csv`;
+  filters.classList.toggle('hidden', !details.length);
+  groupFilter.innerHTML = '<option value="">所有路径分组</option>' + [...new Set(details.map(item => item.path_group))].sort().map(group => `<option value="${escapeHtml(group)}">${escapeHtml(group)}</option>`).join('');
+  urlFilter.value = '';
+  groupFilter.value = '';
+  applyFilters();
+}
+
+function applyFilters() {
+  const keyword = urlFilter.value.trim().toLowerCase();
+  const group = groupFilter.value;
+  const visible = currentDetails.filter(item => item.url.toLowerCase().includes(keyword) && (!group || item.path_group === group));
+  filterSummary.textContent = `显示 ${visible.length} / ${currentDetails.length} 条`;
+  if (!currentDetails.length) { rows.innerHTML = '<tr><td colspan="6" class="empty">本次没有新增 URL。</td></tr>'; return; }
+  if (!visible.length) { rows.innerHTML = '<tr><td colspan="6" class="empty">没有匹配的新增 URL。</td></tr>'; return; }
+  rows.innerHTML = visible.map(item => {
+    const safeUrl = /^https?:\/\//i.test(item.url) ? `<a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.url)}</a>` : escapeHtml(item.url);
+    return `<tr><td><span class="badge">${escapeHtml(item.path_group)}</span></td><td>${safeUrl}</td><td>${escapeHtml(item.lastmod || '—')}</td><td>${escapeHtml(item.changefreq || '—')}</td><td>${escapeHtml(item.priority || '—')}</td><td><button type="button" class="copy" data-url="${escapeHtml(item.url)}">复制</button></td></tr>`;
+  }).join('');
+}
+
+function templateRefreshSummary(report) {
+  const refresh = report.refresh_summary || [];
+  if (!refresh.length) return '未提供刷新记录';
+  const count = status => refresh.filter(site => site.status === status).length;
+  return `已刷新 ${count('refreshed')} · 已跳过 ${count('skipped')} · 失败 ${count('failed')}`;
+}
+
+function renderTemplateReportList() {
+  templateReportList.innerHTML = templateReports.map(report => `<button type="button" class="template-report-item ${report.id === selectedTemplateReportId ? 'active' : ''}" data-report-id="${report.id}" aria-pressed="${report.id === selectedTemplateReportId}">
+    <strong>生成于 ${escapeHtml(displayTime(report.created_at))}</strong>
+    <span>窗口：${escapeHtml(displayTime(report.window_start))} — ${escapeHtml(displayTime(report.window_end))}</span>
+    <span>${escapeHtml(templateRefreshSummary(report))}</span>
+    <span>${escapeHtml(report.item_count)} 个模板</span>
+  </button>`).join('');
+}
+
+async function loadTemplateReports() {
+  try {
+    templateReports = await requestJson('/api/template-reports');
+    if (!templateReports.length) {
+      templateReportList.innerHTML = '<p class="muted">暂无报告。请在 ChatGPT/Codex 中运行模板分析。</p>';
+      templateReportCaption.textContent = '分析完成后，重新打开或刷新本页面查看报告。';
+      return;
+    }
+    renderTemplateReportList();
+    await selectTemplateReport(templateReports[0].id);
+  } catch (error) {
+    templateReportList.textContent = `报告列表加载失败：${error.message}`;
+    templateReportCaption.textContent = '请刷新页面重试。';
+  }
+}
+
+function templateReportUrl(url) {
+  const text = escapeHtml(url);
+  return /^https?:\/\//i.test(url) ? `<a href="${text}" target="_blank" rel="noopener noreferrer">${text}</a>` : text;
+}
+
+function renderTemplateReport(report) {
+  templateReportCaption.textContent = `生成于 ${displayTime(report.created_at)} · 窗口：${displayTime(report.window_start)} — ${displayTime(report.window_end)} · ${report.item_count} 个模板 · ${templateRefreshSummary(report)}${report.summary ? `。${report.summary}` : ''}`;
+  if (!report.items.length) {
+    templateReportRows.innerHTML = '<tr><td colspan="5" class="empty">这份报告没有符合条件的模板。</td></tr>';
+    return;
+  }
+  templateReportRows.innerHTML = report.items.map(item => `<tr>
+    <td>${escapeHtml(item.position)}</td>
+    <td>${templateReportUrl(item.display_url)}<p class="muted template-label">${item.label_reused ? '模板标签已复用' : '模板标签为本次分析'}</p>${item.analysis_note ? `<p class="muted template-note">${escapeHtml(item.analysis_note)}</p>` : ''}</td>
+    <td>${escapeHtml(item.duplicate_site_count)}</td>
+    <td>${escapeHtml(item.latest_lastmod)}</td>
+    <td><details><summary>查看 ${item.sources.length} 个来源网站</summary><ul class="template-sources">${item.sources.map(source => `<li>
+      <strong>${escapeHtml(source.site_name)}</strong><div>${templateReportUrl(source.url)}</div>
+      <div class="muted">lastmod：${escapeHtml(source.lastmod)}</div>
+      <div class="muted">快照抓取于 ${escapeHtml(displayTime(source.captured_at))} · 抓取记录 #${escapeHtml(source.crawl_id)}</div>
+    </li>`).join('')}</ul></details></td>
+  </tr>`).join('');
+}
+
+async function selectTemplateReport(reportId) {
+  const sequence = ++templateReportRequestSequence;
+  selectedTemplateReportId = reportId;
+  renderTemplateReportList();
+  templateReportCaption.textContent = '正在加载模板报告…';
+  templateReportRows.innerHTML = '<tr><td colspan="5" class="empty">正在加载…</td></tr>';
+  try {
+    const report = await requestJson(`/api/template-reports/${reportId}`);
+    if (sequence !== templateReportRequestSequence || reportId !== selectedTemplateReportId) return;
+    renderTemplateReport(report);
+  } catch (error) {
+    if (sequence !== templateReportRequestSequence || reportId !== selectedTemplateReportId) return;
+    templateReportCaption.textContent = `报告加载失败：${error.message}`;
+    templateReportRows.innerHTML = '<tr><td colspan="5" class="empty">请重新选择报告重试。</td></tr>';
+  }
+}
+
+async function crawlSite(siteId) {
+  if (crawlingSiteId !== null || crawlingAll) return;
+  crawlingSiteId = siteId;
+  updateCrawlButtons();
+  showNotice('正在抓取站点地图，请稍候。');
+  try {
+    const crawl = await requestJson(`/api/sites/${siteId}/crawls`, { method: 'POST' });
+    await loadSites(siteId);
+    if (crawl.status === 'failed') showNotice(crawl.error_message || '抓取失败。', true);
+    else showNotice(crawl.is_baseline ? '首次基线已建立。' : `抓取完成，发现 ${crawl.new_urls} 个新增 URL。`);
+  } catch (error) {
+    showNotice(error.message, true);
+    await loadSites(siteId).catch(() => {});
+  } finally {
+    crawlingSiteId = null;
+    updateCrawlButtons();
+  }
+}
+
+async function crawlAll() {
+  if (crawlingAll || crawlingSiteId !== null) return;
+  crawlingAll = true;
+  updateCrawlButtons();
+  showNotice('正在依次抓取所有启用的网站，请稍候。');
+  try {
+    const results = await requestJson('/api/crawls/all', { method: 'POST' });
+    await loadSites(results[0]?.site_id ?? selectedSiteId);
+    const failed = results.filter(result => result.status === 'failed');
+    const added = results.reduce((sum, result) => sum + result.new_urls, 0);
+    showNotice(failed.length ? `已完成 ${results.length} 个网站，${failed.length} 个失败。请查看对应网站的错误详情。` : `已完成 ${results.length} 个网站，共发现 ${added} 个新增 URL。`, failed.length > 0);
+  } catch (error) {
+    showNotice(error.message, true);
+    await loadSites().catch(() => {});
+  } finally {
+    crawlingAll = false;
+    updateCrawlButtons();
+  }
+}
+
+async function persistSiteOrder(siteIds) {
+  if (reorderingSites || siteIds.length !== sites.length) return;
+  const orderedSites = siteIds.map(siteId => sites.find(site => site.id === siteId));
+  if (orderedSites.some(site => !site)) return;
+  reorderingSites = true;
+  sites = orderedSites;
+  renderSiteCards(sites);
+  try {
+    sites = await requestJson('/api/sites/order', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ site_ids: siteIds }),
+    });
+    showNotice('网站排序已保存。');
+  } catch (error) {
+    showNotice(error.message, true);
+    await loadSites(selectedSiteId).catch(() => {});
+  } finally {
+    reorderingSites = false;
+    updateCrawlButtons();
+  }
+}
+
+function moveSite(siteId, direction) {
+  const index = sites.findIndex(site => site.id === siteId);
+  const targetIndex = index + direction;
+  if (index < 0 || targetIndex < 0 || targetIndex >= sites.length) return;
+  const orderedIds = sites.map(site => site.id);
+  [orderedIds[index], orderedIds[targetIndex]] = [orderedIds[targetIndex], orderedIds[index]];
+  persistSiteOrder(orderedIds);
+}
+
+function stopEditing() {
+  editingSiteId = null;
+  siteForm.reset();
+  siteSaveButton.textContent = '添加网站';
+  siteCancelButton.classList.add('hidden');
+}
+
+siteForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  siteSaveButton.disabled = true;
+  const payload = { name: siteName.value.trim(), sitemap_url: siteSitemapUrl.value.trim() };
+  try {
+    const site = await requestJson(editingSiteId === null ? '/api/sites' : `/api/sites/${editingSiteId}`, {
+      method: editingSiteId === null ? 'POST' : 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    stopEditing();
+    await loadSites(site.id);
+    showNotice('网站配置已保存。');
+  } catch (error) { showNotice(error.message, true); }
+  finally { siteSaveButton.disabled = false; }
+});
+siteCancelButton.addEventListener('click', stopEditing);
+siteCards.addEventListener('click', async event => {
+  const action = event.target.closest('[data-action]');
+  const card = event.target.closest('[data-site-id]');
+  if (!action || !card) return;
+  const siteId = Number(card.dataset.siteId);
+  const site = sites.find(item => item.id === siteId);
+  if (!site) return;
+  try {
+    if (action.dataset.action === 'select') await selectSite(siteId);
+    if (action.dataset.action === 'crawl') await crawlSite(siteId);
+    if (action.dataset.action === 'edit') {
+      editingSiteId = siteId;
+      siteName.value = site.name;
+      siteSitemapUrl.value = site.sitemap_url;
+      siteSaveButton.textContent = '保存修改';
+      siteCancelButton.classList.remove('hidden');
+      siteName.focus();
+    }
+    if (action.dataset.action === 'toggle') {
+      await requestJson(`/api/sites/${siteId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: !site.enabled }) });
+      await loadSites(siteId);
+      showNotice(site.enabled ? '网站已停用。' : '网站已启用。');
+    }
+    if (action.dataset.action === 'move-up') moveSite(siteId, -1);
+    if (action.dataset.action === 'move-down') moveSite(siteId, 1);
+    if (action.dataset.action === 'delete') {
+      if (!window.confirm(`确定删除“${site.name}”及其全部抓取历史吗？此操作无法撤销。`)) return;
+      const response = await fetch(`/api/sites/${siteId}`, { method: 'DELETE' });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || `删除失败（${response.status}）。`);
+      }
+      if (editingSiteId === siteId) stopEditing();
+      await loadSites(selectedSiteId === siteId ? null : selectedSiteId);
+      showNotice('网站及其抓取历史已删除。');
+    }
+  } catch (error) { showNotice(error.message, true); }
+});
+siteCards.addEventListener('dragstart', event => {
+  const card = event.target.closest('[data-site-id]');
+  const interactiveButton = event.target.closest('button');
+  if (!card || reorderingSites || (interactiveButton && !interactiveButton.hasAttribute('data-drag-handle'))) {
+    event.preventDefault();
+    return;
+  }
+  draggingSiteId = Number(card.dataset.siteId);
+  card.classList.add('dragging');
+  event.dataTransfer.effectAllowed = 'move';
+  event.dataTransfer.setData('text/plain', String(draggingSiteId));
+});
+siteCards.addEventListener('dragover', event => {
+  if (draggingSiteId !== null) event.preventDefault();
+});
+siteCards.addEventListener('drop', event => {
+  event.preventDefault();
+  const target = event.target.closest('[data-site-id]');
+  const sourceId = draggingSiteId;
+  draggingSiteId = null;
+  siteCards.querySelectorAll('.dragging').forEach(card => card.classList.remove('dragging'));
+  if (!target || sourceId === null) return;
+  const targetId = Number(target.dataset.siteId);
+  if (targetId === sourceId) return;
+  const orderedIds = sites.map(site => site.id).filter(siteId => siteId !== sourceId);
+  const targetIndex = orderedIds.indexOf(targetId);
+  const afterTarget = event.clientX > target.getBoundingClientRect().left + target.getBoundingClientRect().width / 2;
+  orderedIds.splice(targetIndex + (afterTarget ? 1 : 0), 0, sourceId);
+  persistSiteOrder(orderedIds);
+});
+siteCards.addEventListener('dragend', () => {
+  draggingSiteId = null;
+  siteCards.querySelectorAll('.dragging').forEach(card => card.classList.remove('dragging'));
+});
+button.addEventListener('click', () => { if (selectedSiteId !== null) crawlSite(selectedSiteId); });
+crawlAllButton.addEventListener('click', crawlAll);
+historyList.addEventListener('click', event => { const item = event.target.closest('[data-id]'); if (item) selectCrawl(Number(item.dataset.id)).catch(error => showNotice(error.message, true)); });
+rows.addEventListener('click', event => { if (event.target.matches('.copy')) navigator.clipboard.writeText(event.target.dataset.url).then(() => { event.target.textContent = '已复制'; setTimeout(() => event.target.textContent = '复制', 1200); }).catch(error => showNotice(error.message, true)); });
+urlFilter.addEventListener('input', applyFilters);
+groupFilter.addEventListener('change', applyFilters);
+document.querySelector('#clear-filters').addEventListener('click', () => { urlFilter.value = ''; groupFilter.value = ''; applyFilters(); });
+loadSites().catch(error => showNotice(error.message, true));
+templateReportList.addEventListener('click', event => {
+  const item = event.target.closest('[data-report-id]');
+  if (item) selectTemplateReport(Number(item.dataset.reportId));
+});
+loadTemplateReports();
