@@ -292,3 +292,19 @@ def test_capture_screenshots_visible_page_without_scrolling(tmp_path, monkeypatc
         social_research.capture(tmp_path / (platform + '.db'), 1, 'word', platform)
         assert not any('scroll' in ' '.join(cmd).lower() for cmd in calls)
         assert all('--full-page' not in cmd for cmd in calls)
+
+
+def test_opencli_commands_do_not_create_windows(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from pathlib import Path
+    options = []
+    def fake_run(args, **kwargs):
+        options.append(kwargs)
+        if 'screenshot' in args: Path(args[args.index('screenshot') + 1]).write_bytes(b'png')
+        return SimpleNamespace(returncode=0, stdout='{}', stderr='')
+    monkeypatch.setattr(social_research.subprocess, 'run', fake_run)
+    monkeypatch.setattr(social_research.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(social_research.subprocess, 'CREATE_NO_WINDOW', 0x08000000, raising=False)
+    social_research.capture(tmp_path / 'test.db', 1, 'word', 'tiktok')
+    social_research.close_session('test-session')
+    assert options and all(option.get('creationflags') == 0x08000000 for option in options)

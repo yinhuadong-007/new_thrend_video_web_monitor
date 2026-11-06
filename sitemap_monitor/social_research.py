@@ -131,7 +131,7 @@ def capture(path, research_id, keyword, platform, *, session=None, close_session
     name = uuid.uuid4().hex + '.png'
     session = session or 'social-' + uuid.uuid4().hex[:12]
     def command(*args):
-        result = subprocess.run(['opencli.cmd', 'browser', *args, '--session', session], capture_output=True, text=True, timeout=90, encoding='utf-8', errors='replace')
+        result = subprocess.run(['opencli.cmd', 'browser', *args, '--session', session], capture_output=True, text=True, timeout=90, encoding='utf-8', errors='replace', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         if result.returncode:
             raise RuntimeError((result.stderr or result.stdout)[-1500:])
         return result.stdout
@@ -200,7 +200,7 @@ def capture(path, research_id, keyword, platform, *, session=None, close_session
 
 
 def close_session(session):
-    subprocess.run(['opencli.cmd', 'browser', 'close', '--session', session], capture_output=True, text=True, timeout=90, encoding='utf-8', errors='replace')
+    subprocess.run(['opencli.cmd', 'browser', 'close', '--session', session], capture_output=True, text=True, timeout=90, encoding='utf-8', errors='replace', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
 def capture_batch(path, items):
