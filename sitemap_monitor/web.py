@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 
 from .service import SitemapMonitor
-from . import keyword_research, social_research, social_queue, capture_jobs
+from . import keyword_research, social_research, social_queue, capture_jobs, shared_filters
 
 
 def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[str], str] | None = None) -> Flask:
@@ -60,10 +60,43 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
         if recent is not None and recent != "3":
             return jsonify({"error": "recent_days must be 3."}), 400
         results = keyword_research.list_results(monitor.database_path, recent_days=3 if recent else None)
+        if any(key in request.args for key in ('start', 'end', 'time_basis', 'include_popliqo')):
+            start_text, end_text = request.args.get('start'), request.args.get('end')
+            basis = request.args.get('time_basis', 'earliest')
+            include = request.args.get('include_popliqo', '0')
+            if bool(start_text) != bool(end_text) or basis not in {'earliest', 'latest'} or include not in {'0', '1'}:
+                return jsonify({'error': 'Invalid inventory filters.'}), 400
+            try:
+                start = datetime.fromisoformat(start_text.replace('Z', '+00:00')) if start_text else None
+                end = datetime.fromisoformat(end_text.replace('Z', '+00:00')) if end_text else None
+                inventory = monitor.get_template_inventory(start=start, end=end, time_basis=basis,
+                    include_popliqo=include == '1', inventory_date_fallback=True)
+            except ValueError as exc:
+                return jsonify({'error': str(exc)}), 400
+            with monitor._connection() as connection:
+                names = monitor._known_keyword_names(connection)
+                merges = monitor._keyword_merge_map(connection)
+            allowed = {monitor._keyword_match_key(group['keyword_name']): group['keyword_name'] for group in inventory['groups']}
+            matched = []
+            for item in results:
+                key = monitor._keyword_match_key(monitor._resolve_keyword_name(item['keyword_name'], names, merges))
+                if key in allowed:
+                    item['keyword_name'] = allowed[key]
+                    matched.append(item)
+            results = matched
         monitor.mark_popliqo_keywords(results)
         for item in results:
             item['social'] = social_research.get_results(monitor.database_path, item['id'])
         return jsonify(results)
+
+    @app.route('/api/shared-filters', methods=['GET', 'PUT'])
+    def shared_filter_settings():
+        if request.method == 'GET':
+            return jsonify(shared_filters.read(monitor.database_path))
+        try:
+            return jsonify(shared_filters.save(monitor.database_path, request.get_json(silent=True)))
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
 
     @app.get('/api/social-jobs')
     def social_jobs():
@@ -77,7 +110,14 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
     def capture_job_start():
         try:
             payload = request.get_json(silent=True) or {}
-            job = capture_jobs.create(monitor.database_path, payload.get('ids'))
+            if payload.get('use_saved_filters') is True:
+                filters = shared_filters.read(monitor.database_path)
+                if filters is None:
+                    raise ValueError('请先应用筛选条件')
+                ids = shared_filters.selected_ids(monitor, filters)
+            else:
+                ids = payload.get('ids')
+            job = capture_jobs.create(monitor.database_path, ids)
             capture_jobs.launch(monitor.database_path, job['id'])
             return jsonify(capture_jobs.get(monitor.database_path, job['id'])), 202
         except ValueError as exc:

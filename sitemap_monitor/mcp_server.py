@@ -10,7 +10,7 @@ from mcp.server.fastmcp import FastMCP, Image
 from pydantic import StrictInt
 
 from sitemap_monitor.service import SitemapMonitor
-from sitemap_monitor import keyword_research, social_research, social_queue, capture_jobs
+from sitemap_monitor import keyword_research, social_research, social_queue, capture_jobs, shared_filters
 
 
 def create_mcp_server(database_path: Path | str = "data/monitor.db") -> FastMCP:
@@ -64,8 +64,22 @@ def create_mcp_server(database_path: Path | str = "data/monitor.db") -> FastMCP:
         return social_queue.list_jobs(monitor.database_path)
 
     @server.tool()
+    def start_capture_job(ids: list[StrictInt] | None = None) -> dict:
+        """Start capture using server-saved web filters, or explicit keyword IDs if supplied. Reject concurrent capture jobs."""
+        if ids is None:
+            filters = shared_filters.read(monitor.database_path)
+            if filters is None:
+                raise ValueError('No saved web filters; apply filters on the web page first')
+            ids = shared_filters.selected_ids(monitor, filters)
+            if not ids:
+                return {'job_id': None, 'message': 'No active keywords match the saved filters'}
+        job = capture_jobs.create(monitor.database_path, ids)
+        capture_jobs.launch(monitor.database_path, job['id'])
+        return capture_jobs.get(monitor.database_path, job['id'])
+
+    @server.tool()
     def get_capture_batch_for_analysis() -> dict:
-        """Return only the keywords frozen by the latest web capture button, their platform screenshot status and batch ID. Use get_capture_batch_image for the image, then save_keyword_social_platform_score after visual review."""
+        """Return only the keywords frozen by the latest screenshot capture job, their platform screenshot status and batch ID. Use get_capture_batch_image for the image, then save_keyword_social_platform_score after visual review."""
         job = capture_jobs.reconcile(monitor.database_path)
         if not job:
             return {'job_id': None, 'items': []}
@@ -76,7 +90,7 @@ def create_mcp_server(database_path: Path | str = "data/monitor.db") -> FastMCP:
 
     @server.tool()
     def get_capture_batch_image(job_id: str, research_id: StrictInt, platform: str) -> Image:
-        """Return the saved image for one keyword and platform in the selected web capture batch. This does not trigger capture."""
+        """Return the saved image for one keyword and platform in the selected capture batch. This does not trigger capture."""
         job = capture_jobs.get(monitor.database_path, job_id)
         if not job or research_id not in [item[0] for item in json.loads(job['items'])]:
             raise ValueError('Keyword is not in the selected batch')
@@ -92,7 +106,7 @@ def create_mcp_server(database_path: Path | str = "data/monitor.db") -> FastMCP:
 
     @server.tool()
     def claim_social_research_item(job_id: str) -> dict | None:
-        """Claim the next keyword for 30 minutes. Inspect existing captures returned in social, save scores and finish the claim. Capture is started only from the web page. Expired claims are recovered on the next claim."""
+        """Claim the next keyword for 30 minutes. Inspect existing captures returned in social, save scores and finish the claim. Start captures separately using start_capture_job or the web page. Expired claims are recovered on the next claim."""
         return social_queue.claim_next(monitor.database_path, job_id)
 
     @server.tool()

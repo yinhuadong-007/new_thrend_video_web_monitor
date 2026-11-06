@@ -17,6 +17,7 @@ const keywordMergeStatus = document.querySelector('#keyword-merge-status');
 const keywordMergeList = document.querySelector('#keyword-merge-list');
 const keywordNameOptions = document.querySelector('#keyword-name-options');
 let currentInventoryGroups = [];
+let inventoryRequest = 0;
 
 const displayTime = value => value ? new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '尚未抓取';
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -52,6 +53,7 @@ function resetInventoryTimes() {
 }
 
 async function loadRecentInventory() {
+  const requestId = ++inventoryRequest;
   const start = new Date(inventoryStart.value);
   const end = new Date(inventoryEnd.value);
   if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || start > end) {
@@ -65,6 +67,7 @@ async function loadRecentInventory() {
   try {
     const query = new URLSearchParams({ start: start.toISOString(), end: end.toISOString(), time_basis: inventoryTimeBasis.value, include_popliqo: inventoryIncludePopliqo.checked ? '1' : '0' });
     const result = await requestJson(`/api/template-inventory?${query}`);
+    if (requestId !== inventoryRequest) return;
     currentInventoryGroups = [...result.groups];
     if (inventorySort.value === 'priority') {
       currentInventoryGroups.sort((left, right) => (left.user_priority ?? 10) - (right.user_priority ?? 10));
@@ -85,6 +88,7 @@ async function loadRecentInventory() {
       <td><button type="button" class="inventory-link-button" data-group-index="${index}">查看 ${group.links.length} 条链接</button> <button type="button" class="inventory-link-button" data-merge-index="${index}">加入合并列表</button></td>
     </tr>`).join('');
   } catch (error) {
+    if (requestId !== inventoryRequest) return;
     inventoryCaption.textContent = `结果加载失败：${error.message}`;
     inventoryRows.innerHTML = '<tr><td colspan="7" class="empty">请调整时间后重试。</td></tr>';
   }
@@ -142,11 +146,14 @@ inventoryRows.addEventListener('click', event => {
 });
 document.querySelector('#inventory-link-close').addEventListener('click', () => inventoryLinkDialog.close());
 
-document.querySelector('#inventory-apply').addEventListener('click', loadRecentInventory);
-inventoryIncludePopliqo.addEventListener('change', loadRecentInventory);
-inventoryTimeBasis.addEventListener('change', loadRecentInventory);
+function saveInventoryFilters() { return templateFilters.serverSave({start: inventoryStart.value, end: inventoryEnd.value, time_basis: inventoryTimeBasis.value, include_popliqo: inventoryIncludePopliqo.checked}); }
+function applySharedFilters(value) { inventoryStart.value = value.start; inventoryEnd.value = value.end; inventoryTimeBasis.value = value.time_basis; inventoryIncludePopliqo.checked = value.include_popliqo; }
+async function saveAndLoadInventory() { const start = new Date(inventoryStart.value), end = new Date(inventoryEnd.value); if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || start > end) { inventoryCaption.textContent = '请选择有效的开始和结束时间'; return; } try { await saveInventoryFilters(); await loadRecentInventory(); } catch(e) { inventoryCaption.textContent = e.message; } }
+document.querySelector('#inventory-apply').addEventListener('click', saveAndLoadInventory);
+inventoryIncludePopliqo.addEventListener('change', saveAndLoadInventory);
+inventoryTimeBasis.addEventListener('change', saveAndLoadInventory);
 inventorySort.addEventListener('change', loadRecentInventory);
-document.querySelector('#inventory-reset').addEventListener('click', () => { resetInventoryTimes(); loadRecentInventory(); });
+document.querySelector('#inventory-reset').addEventListener('click', () => { applySharedFilters(templateFilters.recent()); saveAndLoadInventory(); });
 
 async function loadKeywordMergeData() {
   const [names, merges] = await Promise.all([
@@ -192,6 +199,6 @@ keywordMergeList.addEventListener('click', async event => {
   }
 });
 
-resetInventoryTimes();
-loadRecentInventory();
+templateFilters.initialize().then(({value}) => { applySharedFilters(value); return loadRecentInventory(); }).catch(e => { inventoryCaption.textContent = e.message; });
+window.addEventListener('storage', event => { if (event.key === templateFilters.key) { applySharedFilters(templateFilters.read()); loadRecentInventory(); } });
 loadKeywordMergeData().catch(error => { keywordMergeStatus.textContent = `合并列表加载失败：${error.message}`; });

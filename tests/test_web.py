@@ -4,11 +4,33 @@ import shutil
 import subprocess
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
+from sitemap_monitor import keyword_research
 
 
 SITEMAP = """<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 <url><loc>https://genematic.ai/</loc><lastmod>2026-09-17</lastmod><changefreq>daily</changefreq><priority>1.0</priority></url>
 </urlset>"""
+
+
+def test_keyword_research_matches_selected_template_inventory(tmp_path):
+    sitemap = '''<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url><loc>https://example.com/template/recent</loc><lastmod>2026-11-02T12:00:00Z</lastmod></url>
+      <url><loc>https://example.com/template/old</loc><lastmod>2026-10-20T12:00:00Z</lastmod></url>
+    </urlset>'''
+    db = tmp_path / 'monitor.db'
+    app = create_app(db, fetch=lambda _: sitemap)
+    monitor = app.config['MONITOR']
+    crawl = monitor.crawl()
+    for slug, name in [('recent', 'Recent'), ('old', 'Old')]:
+        monitor.import_template_inventory([dict(site_id=crawl['site_id'], kind='template', slug=slug,
+            keyword_name=name, confidence='direct', urls=[f'https://example.com/template/{slug}'])])
+        keyword_research.create_social_pending(db, name)
+    keyword_research.create_social_pending(db, 'Unrelated')
+    client = app.test_client()
+    query = '?start=2026-11-01T00:00:00Z&end=2026-11-03T00:00:00Z&time_basis=earliest&include_popliqo=0'
+    assert [x['keyword_name'] for x in client.get('/api/keyword-research' + query).json] == ['Recent']
+    assert client.get('/api/keyword-research?start=bad&end=bad').status_code == 400
+    assert [x['keyword_name'] for x in client.get('/api/keyword-research?start=2026-10-19T00:00:00Z&end=2026-10-21T00:00:00Z&time_basis=earliest&include_popliqo=0').json] == ['Old']
 
 
 def test_template_report_api_lists_newest_summaries_and_nested_ranked_sources(tmp_path):
@@ -135,6 +157,7 @@ def test_template_inventory_api_excludes_popliqo_by_default_and_supports_show_al
     monitor.import_template_inventory([dict(site_id=crawl["site_id"], kind="template", slug="end-of-watch",
         keyword_name="End of Watch", confidence="direct", urls=["https://target.test/template/end-of-watch"])])
     monitor.refresh_popliqo_reference()
+    keyword_research.create_social_pending(tmp_path / 'monitor.db', 'End of Watch')
     client = app.test_client()
 
     hidden = client.get("/api/template-inventory?start=2026-11-02T00:00:00Z&end=2026-11-04T00:00:00Z")
@@ -143,6 +166,9 @@ def test_template_inventory_api_excludes_popliqo_by_default_and_supports_show_al
     assert hidden.json["excluded_group_count"] == 1
     shown = client.get("/api/template-inventory?start=2026-11-02T00:00:00Z&end=2026-11-04T00:00:00Z&include_popliqo=1")
     assert [group["keyword_name"] for group in shown.json["groups"]] == ["End of Watch"]
+    query = '?start=2026-11-02T00:00:00Z&end=2026-11-04T00:00:00Z&time_basis=earliest&include_popliqo='
+    assert client.get('/api/keyword-research' + query + '0').json == []
+    assert [row['keyword_name'] for row in client.get('/api/keyword-research' + query + '1').json] == ['End of Watch']
     assert client.get("/api/template-inventory?include_popliqo=maybe").status_code == 400
     assert 'id="inventory-include-popliqo"' in client.get("/template-updates").text
 
@@ -163,6 +189,9 @@ def test_web_keyword_merge_can_be_saved_listed_and_undone(tmp_path):
     assert 'id="keyword-merge-form"' in client.get("/template-updates").text
     saved = client.post("/api/keyword-merges", json={"target_name": "Alpha", "source_names": ["Beta"]})
     assert saved.status_code == 201
+    keyword_research.create_social_pending(tmp_path / 'monitor.db', 'Beta')
+    rows = client.get('/api/keyword-research?start=2026-11-01T00:00:00Z&end=2026-11-03T00:00:00Z&time_basis=earliest&include_popliqo=1').json
+    assert [row['keyword_name'] for row in rows] == ['Alpha']
     assert saved.json[0]["target_name"] == "Alpha"
     assert len(client.get("/api/keyword-merges").json) == 1
     assert client.post("/api/keyword-merges", json={"target_name": "Alpha", "source_names": ["Unknown"]}).status_code == 400
@@ -241,8 +270,9 @@ const result = { window_start: '2026-11-01T00:00:00Z', window_end: '2026-11-03T0
       { site_name: 'Site A', url: 'https://site.test/template/a', lastmod: '2026-11-02T00:00:00Z', confidence: 'direct' },
       { site_name: 'Site A', url: 'https://site.test/template/b', lastmod: '2026-11-02T01:00:00Z', confidence: 'review' }
     ] }] };
-const context = vm.createContext({ document, Date, Intl, URLSearchParams, console,
+const context = vm.createContext({ document, Date, Intl, URLSearchParams, console, window: {addEventListener() {}},
   fetch: async () => ({ ok: true, json: async () => result }) });
+vm.runInContext(fs.readFileSync('sitemap_monitor/static/shared-filters.js', 'utf8'), context);
 vm.runInContext(fs.readFileSync('sitemap_monitor/static/template-updates.js', 'utf8'), context);
 (async () => {
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -302,8 +332,9 @@ const fetch = async (url, options) => {
   }
   return { ok: true, json: async () => [] };
 };
-vm.runInContext(fs.readFileSync('sitemap_monitor/static/template-updates.js', 'utf8'),
-  vm.createContext({ document, Date, Intl, URLSearchParams, console, fetch }));
+const context = vm.createContext({ document, Date, Intl, URLSearchParams, console, fetch, window: {addEventListener() {}} });
+vm.runInContext(fs.readFileSync('sitemap_monitor/static/shared-filters.js', 'utf8'), context);
+vm.runInContext(fs.readFileSync('sitemap_monitor/static/template-updates.js', 'utf8'), context);
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 (async () => {
   await tick();

@@ -31,10 +31,10 @@ def test_server_registers_keyword_label_tool(tmp_path):
         "get_pending_popliqo_analyses", "save_popliqo_analyses",
         "list_scored_keyword_research", "save_scored_keyword_research", "get_keyword_first_appearance_groups",
         "create_keyword_social_research", "save_keyword_social_scores", "save_keyword_social_platform_score",
-        "start_social_research_job", "list_social_research_jobs", "claim_social_research_item", "get_capture_batch_for_analysis", "get_capture_batch_image", "requeue_social_review_items",
+        "start_social_research_job", "list_social_research_jobs", "claim_social_research_item", "start_capture_job", "get_capture_batch_for_analysis", "get_capture_batch_image", "requeue_social_review_items",
         "renew_social_research_item", "finish_social_research_item", "retry_social_research_items", "save_claimed_social_platform_score",
     }
-    assert len(tools) == 27
+    assert len(tools) == 28
     schemas = {tool.name: tool.inputSchema for tool in tools}
     assert schemas["refresh_sites_if_needed"]["properties"] == {}
     assert schemas["list_template_reports"]["properties"] == {}
@@ -364,3 +364,70 @@ def test_capture_batch_mcp_returns_only_selected_keywords_and_image(tmp_path):
             invalid = await client.call_tool('get_capture_batch_image', {'job_id':job['id'], 'research_id':other, 'platform':'instagram'})
             assert invalid.isError
     asyncio.run(scenario())
+
+
+def test_start_capture_job_uses_selected_ids_and_blocks_duplicates(tmp_path, monkeypatch):
+    from sitemap_monitor import capture_jobs, keyword_research
+    from sitemap_monitor.mcp_server import create_mcp_server
+    db = tmp_path / 'test.db'
+    selected = keyword_research.create_social_pending(db, 'Selected')
+    keyword_research.create_social_pending(db, 'Excluded')
+    launched = []
+    monkeypatch.setattr(capture_jobs, 'launch', lambda path, job: launched.append(job))
+    async def scenario():
+        async with create_connected_server_and_client_session(create_mcp_server(db)) as client:
+            job = await call_json(client, 'start_capture_job', {'ids': [selected]})
+            assert json.loads(job['items']) == [[selected, 'Selected']]
+            assert launched == [job['id']]
+            duplicate = await client.call_tool('start_capture_job', {'ids': [selected]})
+            assert duplicate.isError
+            assert len(launched) == 1
+    asyncio.run(scenario())
+
+
+def test_capture_uses_server_saved_filters(tmp_path, monkeypatch):
+    from sitemap_monitor import capture_jobs, keyword_research
+    from sitemap_monitor.mcp_server import create_mcp_server
+    from sitemap_monitor.web import create_app
+    db = tmp_path / 'test.db'
+    app = create_app(db)
+    selected = keyword_research.create_social_pending(db, 'Selected')
+    keyword_research.create_social_pending(db, 'Excluded')
+    monitor = app.config['MONITOR']
+    monkeypatch.setattr(SitemapMonitor, 'get_template_inventory', lambda self, **kwargs: {'groups': [{'keyword_name': 'Selected'}]})
+    launched = []
+    monkeypatch.setattr(capture_jobs, 'launch', lambda path, job: launched.append(job))
+    filters = {'start': '2026-11-01T00:00:00Z', 'end': '2026-11-03T00:00:00Z', 'time_basis': 'earliest', 'include_popliqo': False, 'status': 'active'}
+    assert app.test_client().put('/api/shared-filters', json=filters).status_code == 200
+    async def scenario():
+        async with create_connected_server_and_client_session(create_mcp_server(db)) as client:
+            job = await call_json(client, 'start_capture_job')
+            assert json.loads(job['items']) == [[selected, 'Selected']]
+            assert launched == [job['id']]
+    asyncio.run(scenario())
+
+
+def test_saved_filter_capture_matches_web_and_inactive_does_not_start(tmp_path, monkeypatch):
+    from sitemap_monitor import capture_jobs, keyword_research
+    from sitemap_monitor.web import create_app
+    db = tmp_path / 'test.db'
+    app = create_app(db)
+    selected = keyword_research.create_social_pending(db, 'Selected')
+    keyword_research.create_social_pending(db, 'Excluded')
+    monkeypatch.setattr(SitemapMonitor, 'get_template_inventory', lambda self, **kwargs: {'groups': [{'keyword_name': 'Selected'}]})
+    launched = []
+    monkeypatch.setattr(capture_jobs, 'launch', lambda path, job: launched.append(job))
+    client = app.test_client()
+    filters = {'start':'2026-11-01T00:00:00Z', 'end':'2026-11-03T00:00:00Z', 'time_basis':'earliest', 'include_popliqo':False, 'status':'inactive'}
+    assert client.put('/api/shared-filters', json=filters).status_code == 200
+    assert client.post('/api/capture-jobs', json={'use_saved_filters':True}).status_code == 409
+    assert launched == []
+    filters['status'] = 'active'
+    assert client.put('/api/shared-filters', json=filters).status_code == 200
+    response = client.post('/api/capture-jobs', json={'use_saved_filters':True})
+    assert response.status_code == 202
+    assert json.loads(response.json['items']) == [[selected, 'Selected']]
+    assert launched == [response.json['id']]
+    invalid = dict(filters, start='bad')
+    assert client.put('/api/shared-filters', json=invalid).status_code == 400
+    assert client.get('/api/shared-filters').json == filters
