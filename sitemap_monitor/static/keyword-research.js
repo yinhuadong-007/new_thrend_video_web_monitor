@@ -8,7 +8,7 @@ const dialogScore = document.querySelector('#research-dialog-score');
 const dialogBody = document.querySelector('#research-dialog-body');
 let data = [];
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const socialImage = (item, platform, label) => { const p = item.social?.platforms?.[platform]; return p?.screenshot ? `<a class="social-shot" href="/social-screenshots/${encodeURIComponent(p.screenshot)}" target="_blank" rel="noopener noreferrer"><img src="/social-screenshots/${encodeURIComponent(p.screenshot)}" alt="${label}搜索截图" loading="lazy"><span>${label} ${p.score == null ? '待验证' : `${p.score} / 100`}</span></a>` : `<span class="social-shot-placeholder">${label}<br>暂无截图</span>`; };
+const socialImage = (item, platform, label) => { const p = item.social?.platforms?.[platform]; return p?.screenshot ? `<span class="social-shot-wrap"><a class="social-shot" href="/social-screenshots/${encodeURIComponent(p.screenshot)}" target="_blank" rel="noopener noreferrer"><img src="/social-screenshots/${encodeURIComponent(p.screenshot)}" alt="${label}搜索截图" loading="lazy"><span>${label} ${p.score == null ? '待验证' : `${p.score} / 100`}</span></a><button type="button" class="social-shot-delete" data-shot-id="${item.id}" data-shot-platform="${platform}" data-shot-name="${esc(p.screenshot)}" aria-label="删除${label}截图">×</button></span>` : `<span class="social-shot-placeholder">${label}<br>暂无截图</span>`; };
 const socialDetails = item => ['tiktok', 'instagram'].map(key => { const p = item.social?.platforms?.[key]; const label = key === 'tiktok' ? 'TikTok' : 'Instagram'; if (!p) return `<p>${label}：待采集</p>`; if (p.score == null) return `<p>${label}：${p.status === 'failed' ? '采集失败' : '待核验或样本不足'}（${esc(p.query)}）</p>`; return `<p>${label}：${esc(p.score)} / 100，匹配 ${esc(p.matching_count)} / ${esc(p.sample_count)} 个封面。${esc(p.note)}</p>`; }).join('');
 const labels = {demand:'需求与趋势', appeal:'吸引力与传播', feasibility:'实现与扩展', competition:'竞争与差异化', timing:'时机与持续性'};
 function render() {
@@ -49,3 +49,63 @@ async function loadSocialJob() {
 }
 loadSocialJob();
 setInterval(loadSocialJob, 15000);
+
+const captureButton = document.querySelector('#capture-start');
+const captureStatus = document.querySelector('#capture-status');
+const captureStop = document.querySelector('#capture-stop');
+let currentCaptureJob = null;
+captureStop.addEventListener('click', async () => {
+ if (!currentCaptureJob) return;
+ captureStop.disabled = true;
+ captureStatus.textContent = '正在停止采集…';
+ try {
+  const response = await fetch(`/api/capture-jobs/${encodeURIComponent(currentCaptureJob)}/stop`, {method:'POST'});
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || '停止失败');
+  await pollCapture();
+ } catch (e) { captureStatus.textContent = e.message; await pollCapture(); }
+});
+let captureBusy = false;
+captureButton.addEventListener('click', async () => {
+ const ids = data.filter(x => x.active && filter.value !== 'inactive' && (includePopliqo.checked || !x.in_popliqo)).map(x => x.id);
+ if (!ids.length) { captureStatus.textContent = '当前筛选结果没有已入库的关键词。'; return; }
+ captureButton.disabled = true;
+ try {
+  const response = await fetch('/api/capture-jobs', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ids})});
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || '启动失败');
+  await pollCapture();
+ } catch (e) { captureStatus.textContent = e.message; captureButton.disabled = false; }
+});
+async function pollCapture() {
+ try {
+  const response = await fetch('/api/capture-jobs/latest');
+  if (!response.ok) return;
+  const job = await response.json();
+  if (!job) return;
+  currentCaptureJob = job.id;
+  const busy = ['starting','running','stopping'].includes(job.status);
+  captureStop.disabled = job.status !== 'running';
+  captureButton.disabled = busy;
+  const names = {starting:'正在启动', running:'采集中', stopping:'正在停止', complete:'采集完成', failed:'采集结束，存在失败', interrupted:'任务中断，可重新点击继续'};
+  captureStatus.textContent = `${names[job.status] || job.status}：${job.done}/${job.total} · 失败 ${job.failures}${job.keyword ? ` · ${job.platform === 'instagram' ? 'Instagram' : 'TikTok'}：${job.keyword}` : ''}${job.detail ? ` · ${job.detail}` : ''}`;
+  if (captureBusy && !busy) await load();
+  captureBusy = busy;
+ } catch (_) { captureStatus.textContent = '暂时无法获取采集进度。'; }
+}
+pollCapture();
+setInterval(pollCapture, 10000);
+
+document.addEventListener('click', async event => {
+ const button = event.target.closest('button[data-shot-id]');
+ if (!button) return;
+ if (!confirm('确定删除这张截图及其对应平台的评分吗？')) return;
+ button.disabled = true;
+ try {
+  const response = await fetch(`/api/keyword-research/${encodeURIComponent(button.dataset.shotId)}/social/${encodeURIComponent(button.dataset.shotPlatform)}`, {method:'DELETE', headers:{'Content-Type':'application/json'}, body:JSON.stringify({screenshot:button.dataset.shotName})});
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || '删除失败');
+  if (dialog.open) dialog.close();
+  await load();
+ } catch (error) { alert(error.message); button.disabled = false; }
+});

@@ -30,11 +30,11 @@ def test_server_registers_keyword_label_tool(tmp_path):
         "save_new_url_analyses", "review_template_inventory",
         "get_pending_popliqo_analyses", "save_popliqo_analyses",
         "list_scored_keyword_research", "save_scored_keyword_research", "get_keyword_first_appearance_groups",
-        "create_keyword_social_research", "capture_keyword_social_search", "save_keyword_social_scores", "save_keyword_social_platform_score",
-        "start_social_research_job", "list_social_research_jobs", "claim_social_research_item",
+        "create_keyword_social_research", "save_keyword_social_scores", "save_keyword_social_platform_score",
+        "start_social_research_job", "list_social_research_jobs", "claim_social_research_item", "get_capture_batch_for_analysis", "get_capture_batch_image", "requeue_social_review_items",
         "renew_social_research_item", "finish_social_research_item", "retry_social_research_items", "save_claimed_social_platform_score",
     }
-    assert len(tools) == 25
+    assert len(tools) == 27
     schemas = {tool.name: tool.inputSchema for tool in tools}
     assert schemas["refresh_sites_if_needed"]["properties"] == {}
     assert schemas["list_template_reports"]["properties"] == {}
@@ -339,4 +339,28 @@ def test_social_job_freezes_scope_and_excludes_popliqo_by_default(tmp_path):
             assert item['keyword_name']=='New Scene'
             done=await call_json(client,'finish_social_research_item',{'job_id':job['id'],'research_id':item['research_id'],'token':item['token'],'status':'needs_review','detail':'insufficient covers'})
             assert done['counts']['needs_review']==1
+    asyncio.run(scenario())
+
+
+def test_capture_batch_mcp_returns_only_selected_keywords_and_image(tmp_path):
+    import json
+    from sitemap_monitor import capture_jobs, keyword_research, social_research
+    from sitemap_monitor.mcp_server import create_mcp_server
+    from mcp.shared.memory import create_connected_server_and_client_session
+    db = tmp_path / 'test.db'
+    first = keyword_research.create_social_pending(db, 'Selected')
+    other = keyword_research.create_social_pending(db, 'Excluded')
+    job = capture_jobs.create(db, [first])
+    folder = tmp_path / 'social-screenshots'; folder.mkdir()
+    (folder / 'test.png').write_bytes(b'fake image')
+    social_research.record_capture(db, first, 'instagram', 'Selected', 'test.png', 'captured')
+    async def scenario():
+        async with create_connected_server_and_client_session(create_mcp_server(db)) as client:
+            result = await client.call_tool('get_capture_batch_for_analysis', {})
+            payload = result.structuredContent or json.loads(result.content[0].text)
+            assert [item['research_id'] for item in payload['items']] == [first]
+            image = await client.call_tool('get_capture_batch_image', {'job_id':job['id'], 'research_id':first, 'platform':'instagram'})
+            assert image.content[0].type == 'image'
+            invalid = await client.call_tool('get_capture_batch_image', {'job_id':job['id'], 'research_id':other, 'platform':'instagram'})
+            assert invalid.isError
     asyncio.run(scenario())

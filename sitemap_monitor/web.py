@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 
 from .service import SitemapMonitor
-from . import keyword_research, social_research, social_queue
+from . import keyword_research, social_research, social_queue, capture_jobs
 
 
 def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[str], str] | None = None) -> Flask:
@@ -68,6 +68,43 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
     @app.get('/api/social-jobs')
     def social_jobs():
         return jsonify(social_queue.list_jobs(monitor.database_path))
+
+    @app.get('/api/capture-jobs/latest')
+    def capture_job_latest():
+        return jsonify(capture_jobs.reconcile(monitor.database_path))
+
+    @app.post('/api/capture-jobs')
+    def capture_job_start():
+        try:
+            payload = request.get_json(silent=True) or {}
+            job = capture_jobs.create(monitor.database_path, payload.get('ids'))
+            capture_jobs.launch(monitor.database_path, job['id'])
+            return jsonify(capture_jobs.get(monitor.database_path, job['id'])), 202
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 409
+        except Exception as exc:
+            return jsonify({'error': str(exc)}), 500
+
+    @app.post('/api/capture-jobs/<job_id>/stop')
+    def capture_job_stop(job_id):
+        try:
+            return jsonify(capture_jobs.stop(monitor.database_path, job_id))
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 409
+        except Exception as exc:
+            return jsonify({'error': str(exc)}), 500
+
+    @app.delete('/api/keyword-research/<int:research_id>/social/<platform>')
+    def delete_social_screenshot(research_id, platform):
+        try:
+            payload = request.get_json(silent=True) or {}
+            return jsonify(social_research.delete_screenshot(monitor.database_path, research_id, platform, payload.get('screenshot')))
+        except FileExistsError as exc:
+            return jsonify({'error': str(exc)}), 409
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+        except OSError:
+            return jsonify({'error': '无法删除截图，请重试'}), 500
 
     @app.get('/social-screenshots/<path:filename>')
     def social_screenshot(filename):

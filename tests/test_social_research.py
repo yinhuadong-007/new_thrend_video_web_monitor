@@ -64,7 +64,7 @@ def test_capture_does_not_lock_queue_database(tmp_path, monkeypatch):
     social_research.initialize(db)
     entered=threading.Event(); proceed=threading.Event()
     def fake_sleep(seconds):
-        if seconds == 24 and not entered.is_set():
+        if seconds == 6 and not entered.is_set():
             entered.set(); assert proceed.wait(5)
     def fake_run(args,**kwargs):
         if 'screenshot' in args:
@@ -92,3 +92,186 @@ def test_platform_scores_persist_independently(tmp_path):
     social_research.record_capture(db,5,'instagram','#word','i.png','captured')
     both=social_research.save_platform_score(db,5,'instagram',{'sample_count':10,'matching_count':5,'note':'consistent'})
     assert both['total']==130
+
+
+def test_batch_captures_instagram_then_tiktok_with_reused_sessions(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(social_research, 'capture', lambda db, rid, keyword, platform, **kw: calls.append((platform, rid, kw['session'], kw['close_session'])) or {'status': 'captured'})
+    monkeypatch.setattr(social_research, 'close_session', lambda session: calls.append(('close', session)))
+    social_research.capture_batch(tmp_path / 'a.db', [(1, 'one'), (2, 'two')])
+    assert [(x[0], x[1]) for x in calls if x[0] != 'close'] == [('instagram', 1), ('instagram', 2), ('tiktok', 1), ('tiktok', 2)]
+    captures = [x for x in calls if x[0] != 'close']
+    assert captures[0][2] == captures[1][2] and captures[2][2] == captures[3][2]
+    assert captures[0][2] != captures[2][2]
+
+
+def test_search_uses_input_not_query_url(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from pathlib import Path
+    calls = []
+    def run(args, **kwargs):
+        calls.append(args)
+        if 'screenshot' in args: Path(args[args.index('screenshot') + 1]).write_bytes(b'png')
+        return SimpleNamespace(returncode=0, stdout='{}', stderr='')
+    monkeypatch.setattr(social_research.subprocess, 'run', run)
+    monkeypatch.setattr(social_research.time, 'sleep', lambda _: None)
+    social_research.capture(tmp_path / 'a.db', 1, 'red cat', 'tiktok')
+    assert any('type' in cmd and 'red cat' in cmd for cmd in calls)
+    assert any('keys' in cmd and 'Enter' in cmd for cmd in calls)
+    assert not any('/search?q=' in arg for cmd in calls for arg in cmd)
+
+
+def test_capture_job_runs_in_platform_order_and_preserves_saved_captures(tmp_path, monkeypatch):
+    from sitemap_monitor import capture_jobs, keyword_research
+    db = tmp_path / 'test.db'
+    a = keyword_research.create_social_pending(db, 'First')
+    b = keyword_research.create_social_pending(db, 'Second')
+    social_research.record_capture(db, a, 'instagram', 'First', 'old.png', 'captured')
+    seen = []
+    def capture(db, rid, keyword, platform, **kwargs):
+        seen.append((platform, rid))
+        social_research.record_capture(db, rid, platform, keyword, 'new.png', 'captured')
+        return {'attempt_status': 'captured'}
+    monkeypatch.setattr(social_research, 'capture', capture)
+    monkeypatch.setattr(social_research, 'close_session', lambda _: None)
+    job = capture_jobs.create(db, [a, b])
+    capture_jobs.run(db, job['id'])
+    assert seen == [('instagram', b), ('tiktok', a), ('tiktok', b)]
+    assert capture_jobs.get(db, job['id'])['status'] == 'complete'
+    assert social_research.get_results(db, a)['platforms']['instagram']['screenshot'] == 'old.png'
+
+
+def test_capture_job_rejects_concurrent_batches(tmp_path):
+    import pytest
+    from sitemap_monitor import capture_jobs, keyword_research
+    db = tmp_path / 'test.db'
+    a = keyword_research.create_social_pending(db, 'First')
+    capture_jobs.create(db, [a])
+    with pytest.raises(ValueError): capture_jobs.create(db, [a])
+
+
+def test_web_capture_job_starts_with_selected_ids(tmp_path, monkeypatch):
+    from sitemap_monitor import capture_jobs, keyword_research
+    from sitemap_monitor.web import create_app
+    db = tmp_path / 'test.db'
+    item = keyword_research.create_social_pending(db, 'First')
+    launched = []
+    monkeypatch.setattr(capture_jobs, 'launch', lambda path, job: launched.append(job))
+    client = create_app(db).test_client()
+    response = client.post('/api/capture-jobs', json={'ids': [item]})
+    assert response.status_code == 202
+    assert launched == [response.json['id']]
+    assert client.post('/api/capture-jobs', json={'ids': [item]}).status_code == 409
+
+
+def test_instagram_search_types_hashtag_without_spaces(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from pathlib import Path
+    calls = []
+    def run(args, **kwargs):
+        calls.append(args)
+        if 'screenshot' in args: Path(args[args.index('screenshot') + 1]).write_bytes(b'png')
+        return SimpleNamespace(returncode=0, stdout='{}', stderr='')
+    monkeypatch.setattr(social_research.subprocess, 'run', run)
+    monkeypatch.setattr(social_research.time, 'sleep', lambda _: None)
+    result = social_research.capture(tmp_path / 'a.db', 1, 'AA BB CC', 'instagram')
+    assert result['query'] == '#AABBCC'
+    assert any('https://www.instagram.com/explore/tags/AABBCC/' in cmd for cmd in calls)
+    assert not any('type' in cmd for cmd in calls)
+
+
+def test_stop_capture_job_blocks_new_job_until_worker_exits(tmp_path, monkeypatch):
+    import pytest
+    from sitemap_monitor import capture_jobs, keyword_research
+    db = tmp_path / 'test.db'
+    item = keyword_research.create_social_pending(db, 'First')
+    job = capture_jobs.create(db, [item])
+    capture_jobs.update(db, job['id'], status='running', pid=12345)
+    observed = []
+    def terminate(pid, job_id):
+        observed.append((pid, job_id, capture_jobs.get(db, job_id)['status']))
+    monkeypatch.setattr(capture_jobs, 'terminate_worker', terminate)
+    result = capture_jobs.stop(db, job['id'])
+    assert observed == [(12345, job['id'], 'stopping')]
+    assert result['status'] == 'interrupted'
+    assert capture_jobs.create(db, [item])['id'] != job['id']
+
+
+def test_stop_finished_capture_does_not_terminate_process(tmp_path, monkeypatch):
+    import pytest
+    from sitemap_monitor import capture_jobs, keyword_research
+    db = tmp_path / 'test.db'
+    item = keyword_research.create_social_pending(db, 'First')
+    job = capture_jobs.create(db, [item])
+    capture_jobs.update(db, job['id'], status='complete', pid=12345)
+    monkeypatch.setattr(capture_jobs, 'terminate_worker', lambda *_: pytest.fail('must not terminate'))
+    with pytest.raises(ValueError): capture_jobs.stop(db, job['id'])
+
+
+def test_capture_fixed_waits_fit_thirty_second_budget(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from pathlib import Path
+    waits=[]
+    def fake_run(args, **kwargs):
+        if 'screenshot' in args: Path(args[args.index('screenshot') + 1]).write_bytes(b'png')
+        return SimpleNamespace(returncode=0, stdout='{}', stderr='')
+    monkeypatch.setattr(social_research.subprocess, 'run', fake_run)
+    monkeypatch.setattr(social_research.time, 'sleep', lambda seconds: waits.append(seconds))
+    for platform in ('instagram','tiktok'):
+        waits.clear()
+        social_research.capture(tmp_path / (platform + '.db'), 1, 'word', platform)
+        assert sum(waits) == 30
+
+
+def test_tiktok_restriction_retry_waits_five_minutes_and_stops_after_five(tmp_path, monkeypatch):
+    from sitemap_monitor import capture_jobs, keyword_research
+    db = tmp_path / 'test.db'
+    first = keyword_research.create_social_pending(db, 'First')
+    second = keyword_research.create_social_pending(db, 'Second')
+    job = capture_jobs.create(db, [first, second])
+    calls=[]; waits=[]
+    def capture(path, rid, keyword, platform, **kwargs):
+        calls.append((platform, rid))
+        return {'attempt_status': 'restricted' if platform == 'tiktok' else 'captured'}
+    monkeypatch.setattr(social_research, 'capture', capture)
+    monkeypatch.setattr(social_research, 'close_session', lambda _: None)
+    monkeypatch.setattr(capture_jobs.time, 'sleep', lambda n: waits.append(n))
+    capture_jobs.run(db, job['id'])
+    assert [x for x in calls if x[0] == 'tiktok'] == [('tiktok', first)] * 5
+    assert waits == [300] * 4
+    assert capture_jobs.get(db, job['id'])['status'] == 'failed'
+    assert '5' in capture_jobs.get(db, job['id'])['detail']
+
+
+def test_tiktok_restriction_detection():
+    assert social_research.tiktok_restricted('Too many requests. Please try again later.')
+    assert social_research.tiktok_restricted('Verify to continue')
+    assert not social_research.tiktok_restricted('Search results for too many requests')
+
+
+def test_delete_screenshot_clears_only_its_score_and_file(tmp_path):
+    from sitemap_monitor.web import create_app
+    db = tmp_path / 'test.db'
+    folder = tmp_path / 'social-screenshots'; folder.mkdir()
+    (folder / 'a.png').write_bytes(b'a'); (folder / 'b.png').write_bytes(b'b')
+    social_research.record_capture(db, 8, 'instagram', '#cat', 'a.png', 'captured')
+    social_research.record_capture(db, 8, 'tiktok', 'cat', 'b.png', 'captured')
+    for p in ('instagram', 'tiktok'):
+        social_research.save_platform_score(db, 8, p, {'sample_count':10,'matching_count':5,'note':'seen'})
+    client = create_app(db).test_client()
+    response = client.delete('/api/keyword-research/8/social/instagram', json={'screenshot':'a.png'})
+    assert response.status_code == 200
+    results = social_research.get_results(db, 8)
+    assert results['total'] is None
+    assert not results['platforms'].get('instagram', {}).get('screenshot')
+    assert results['platforms']['tiktok']['score'] == 50
+    assert not (folder / 'a.png').exists() and (folder / 'b.png').exists()
+
+
+def test_delete_screenshot_rejects_stale_image(tmp_path):
+    from sitemap_monitor.web import create_app
+    db = tmp_path / 'test.db'
+    social_research.record_capture(db, 8, 'instagram', '#cat', 'new.png', 'captured')
+    client = create_app(db).test_client()
+    assert client.delete('/api/keyword-research/8/social/instagram', json={'screenshot':'old.png'}).status_code == 409
+    assert social_research.get_results(db, 8)['platforms']['instagram']['screenshot'] == 'new.png'

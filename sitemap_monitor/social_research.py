@@ -7,7 +7,7 @@ import uuid
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote
 
 PLATFORMS = ('tiktok', 'instagram')
 SAMPLE_SIZE = 10
@@ -45,6 +45,23 @@ def record_capture(path, research_id, platform, query, screenshot, status, detai
             status=excluded.status,detail=excluded.detail,sample_count=NULL,matching_count=NULL,score=NULL,note=NULL
             WHERE excluded.status != 'failed' OR social_research.screenshot IS NULL''',
             (research_id, platform, query, screenshot, datetime.now(timezone.utc).isoformat(), status, detail))
+
+
+def delete_screenshot(path, research_id, platform, screenshot):
+    if platform not in PLATFORMS or not isinstance(screenshot, str) or not screenshot or Path(screenshot).name != screenshot:
+        raise ValueError('Invalid screenshot')
+    initialize(path)
+    with closing(sqlite3.connect(path, timeout=120, isolation_level=None)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT screenshot FROM social_research WHERE research_id=? AND platform=?', (research_id, platform)).fetchone()
+        if not row or row[0] != screenshot:
+            raise FileExistsError('截图已更改，请刷新后重试')
+        db.execute('DELETE FROM social_research WHERE research_id=? AND platform=?', (research_id, platform))
+        shared = db.execute('SELECT 1 FROM social_research WHERE screenshot=? LIMIT 1', (screenshot,)).fetchone()
+        if not shared:
+            (Path(path).resolve().parent / 'social-screenshots' / screenshot).unlink(missing_ok=True)
+        db.execute('COMMIT')
+    return get_results(path, research_id)
 
 
 def get_results(path, research_id):
@@ -92,22 +109,37 @@ def save_scores(path, research_id, scores):
     return get_results(path, research_id)
 
 
-def capture(path, research_id, keyword, platform):
+class TikTokRestricted(Exception):
+    pass
+
+
+def tiktok_restricted(text):
+    text = text.casefold()
+    if 'search results for too many requests' in text:
+        return False
+    return any(phrase in text for phrase in ('too many requests', 'too many attempts', 'access denied', 'verify to continue', 'verify you are human', 'try again later', '操作过于频繁', '请求过于频繁', '访问受限', '请完成验证', '验证你是真人'))
+
+
+def capture(path, research_id, keyword, platform, *, session=None, close_session=True):
     if platform not in PLATFORMS or not isinstance(keyword, str) or not keyword.strip():
         raise ValueError('Valid platform and keyword required')
-    query = keyword.strip() if platform == 'tiktok' else '#' + ''.join(keyword.split())
-    url = ('https://www.tiktok.com/search?q=' + quote_plus(query) if platform == 'tiktok'
-           else 'https://www.instagram.com/explore/tags/' + quote(query[1:], safe='') + '/')
+    query = keyword.strip() if platform == 'tiktok' else '#' + ''.join(keyword.split()).lstrip('#')
+    url = 'https://www.tiktok.com/' if platform == 'tiktok' else 'https://www.instagram.com/explore/tags/' + quote(query[1:], safe='') + '/'
     initialize(path)
     directory = Path(path).resolve().parent / 'social-screenshots'
     directory.mkdir(parents=True, exist_ok=True)
     name = uuid.uuid4().hex + '.png'
-    session = 'social-' + uuid.uuid4().hex[:12]
+    session = session or 'social-' + uuid.uuid4().hex[:12]
     def command(*args):
         result = subprocess.run(['opencli.cmd', 'browser', *args, '--session', session], capture_output=True, text=True, timeout=90, encoding='utf-8', errors='replace')
         if result.returncode:
             raise RuntimeError((result.stderr or result.stdout)[-1500:])
         return result.stdout
+    def check_restriction():
+        if platform == 'tiktok':
+            state = command('state', '--diagnostics')
+            if tiktok_restricted(state):
+                raise TikTokRestricted(state[-10000:])
     status, detail = 'failed', ''
     # Keep the cross-process search throttle separate from the application DB:
     # screenshots take minutes, and must not block queue and progress writes.
@@ -121,21 +153,31 @@ def capture(path, research_id, keyword, platform):
         time.sleep(max(0, 6 - (time.time() - last)))
         try:
             command('open', url)
-            time.sleep(24)
+            time.sleep(18 if platform == 'instagram' else 12)
+            check_restriction()
+            if platform == 'tiktok':
+                selector = 'input[placeholder*="Search" i], input[aria-label*="Search" i], input[type="search"]'
+                command('click', selector, '--nth', '0')
+                command('keys', 'Control+a')
+                command('type', selector, query, '--nth', '0')
+                command('keys', 'Enter')
+                time.sleep(6)
+                check_restriction()
             if platform == 'tiktok':
                 # TikTok scrolls inside its own main element, not the page.
                 command('eval', "(()=>{const e=document.querySelector('#grid-main');if(e)e.scrollTop=e.scrollHeight})()")
-                time.sleep(24)
+                time.sleep(6)
                 command('eval', "(()=>{const e=document.querySelector('#grid-main');if(e){e.style.height='auto';e.style.maxHeight='none';e.style.overflow='visible'}document.documentElement.style.overflow='auto';document.body.style.overflow='auto'})()")
                 # Expanded result cards need extra time to paint their lazy images.
-                time.sleep(40)
+                time.sleep(6)
             else:
                 # Instagram lazily loads reels as they enter the viewport.
                 for offset in (800, 1600, 2400, 3200):
                     command('eval', f'window.scrollTo(0,{offset})')
-                    time.sleep(12)
-                time.sleep(20)
+                    time.sleep(2)
+                time.sleep(4)
             state = command('state', '--diagnostics')
+            if platform == 'tiktok' and tiktok_restricted(state): raise TikTokRestricted(state[-10000:])
             command('screenshot', str(directory / name), '--full-page')
             if not (directory / name).is_file():
                 raise RuntimeError('OpenCLI did not save a screenshot')
@@ -147,15 +189,48 @@ def capture(path, research_id, keyword, platform):
         if db.in_transaction:
             db.execute('ROLLBACK')
         detail = str(exc)
+        if isinstance(exc, TikTokRestricted): status = 'restricted'
+        elif platform == 'tiktok':
+            try:
+                current_state = command('state', '--diagnostics')
+                if tiktok_restricted(current_state): status, detail = 'restricted', current_state[-10000:]
+            except Exception:
+                pass
         name = None
     finally:
         db.close()
-        try:
-            command('close')
-        except Exception:
-            pass
+        if close_session:
+            try:
+                command('close')
+            except Exception:
+                pass
     record_capture(path, research_id, platform, query, name, status, detail)
     result = get_results(path, research_id)['platforms'][platform]
     result['attempt_status'] = status
-    if status == 'failed': result['attempt_error'] = detail
+    if status in ('failed', 'restricted'): result['attempt_error'] = detail
     return result
+
+
+def close_session(session):
+    subprocess.run(['opencli.cmd', 'browser', 'close', '--session', session], capture_output=True, text=True, timeout=90, encoding='utf-8', errors='replace')
+
+
+def capture_batch(path, items):
+    """Capture missing evidence platform-by-platform in a shared browser session."""
+    results = []
+    for platform in ('instagram', 'tiktok'):
+        session = 'social-' + uuid.uuid4().hex[:12]
+        try:
+            for research_id, keyword in items:
+                previous = get_results(path, research_id)['platforms'].get(platform, {})
+                if previous.get('screenshot') and previous.get('status') in ('captured', 'ok', 'scored'):
+                    results.append({'research_id': research_id, 'platform': platform, 'reused': True, **previous})
+                    continue
+                result = capture(path, research_id, keyword, platform, session=session, close_session=False)
+                results.append({'research_id': research_id, 'platform': platform, **result})
+        finally:
+            try:
+                close_session(session)
+            except Exception:
+                pass
+    return results

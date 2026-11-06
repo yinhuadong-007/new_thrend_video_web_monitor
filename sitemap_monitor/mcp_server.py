@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP, Image
 from pydantic import StrictInt
 
 from sitemap_monitor.service import SitemapMonitor
-from sitemap_monitor import keyword_research, social_research, social_queue
+from sitemap_monitor import keyword_research, social_research, social_queue, capture_jobs
 
 
 def create_mcp_server(database_path: Path | str = "data/monitor.db") -> FastMCP:
@@ -29,17 +30,6 @@ def create_mcp_server(database_path: Path | str = "data/monitor.db") -> FastMCP:
     def save_scored_keyword_research(result: dict) -> dict:
         """Legacy five-part 100-point scoring interface, retained for historical compatibility. For current social scoring use the social research job and claimed platform score tools. Active duplicates are rejected."""
         return {"id": keyword_research.save_result(monitor.database_path, result)}
-
-    @server.tool()
-    def capture_keyword_social_search(research_id: StrictInt, platform: str) -> dict:
-        """Search TikTok or Instagram using OpenCLI and capture the full page. Searches share a minimum six-second gap. The agent must inspect the screenshot and page state: capture alone does not establish that search results loaded."""
-        item = next((x for x in keyword_research.list_results(monitor.database_path) if x['id'] == research_id), None)
-        if item is None:
-            raise ValueError('Keyword research record not found')
-        result = social_research.capture(monitor.database_path, research_id, item['keyword_name'], platform)
-        if result.get('screenshot'):
-            result['local_path'] = str(Path(monitor.database_path).resolve().parent / 'social-screenshots' / result['screenshot'])
-        return result
 
     @server.tool()
     def create_keyword_social_research(keyword_name: str) -> dict:
@@ -74,8 +64,35 @@ def create_mcp_server(database_path: Path | str = "data/monitor.db") -> FastMCP:
         return social_queue.list_jobs(monitor.database_path)
 
     @server.tool()
+    def get_capture_batch_for_analysis() -> dict:
+        """Return only the keywords frozen by the latest web capture button, their platform screenshot status and batch ID. Use get_capture_batch_image for the image, then save_keyword_social_platform_score after visual review."""
+        job = capture_jobs.reconcile(monitor.database_path)
+        if not job:
+            return {'job_id': None, 'items': []}
+        items = [{'research_id': rid, 'keyword_name': keyword,
+                  'social': social_research.get_results(monitor.database_path, rid)}
+                 for rid, keyword in json.loads(job['items'])]
+        return {'job_id': job['id'], 'status': job['status'], 'items': items}
+
+    @server.tool()
+    def get_capture_batch_image(job_id: str, research_id: StrictInt, platform: str) -> Image:
+        """Return the saved image for one keyword and platform in the selected web capture batch. This does not trigger capture."""
+        job = capture_jobs.get(monitor.database_path, job_id)
+        if not job or research_id not in [item[0] for item in json.loads(job['items'])]:
+            raise ValueError('Keyword is not in the selected batch')
+        if platform not in social_research.PLATFORMS:
+            raise ValueError('Unsupported platform')
+        item = social_research.get_results(monitor.database_path, research_id)['platforms'].get(platform, {})
+        name = item.get('screenshot')
+        if not name or Path(name).name != name:
+            raise ValueError('No saved screenshot')
+        image_path = Path(monitor.database_path).resolve().parent / 'social-screenshots' / name
+        if not image_path.is_file(): raise ValueError('Screenshot file is missing')
+        return Image(path=image_path, format='png')
+
+    @server.tool()
     def claim_social_research_item(job_id: str) -> dict | None:
-        """Claim the next keyword for 30 minutes. Reuse existing captures returned in social; inspect screenshots, capture only missing/failed platforms, then save scores and finish the claim. Expired claims are recovered on the next claim."""
+        """Claim the next keyword for 30 minutes. Inspect existing captures returned in social, save scores and finish the claim. Capture is started only from the web page. Expired claims are recovered on the next claim."""
         return social_queue.claim_next(monitor.database_path, job_id)
 
     @server.tool()
