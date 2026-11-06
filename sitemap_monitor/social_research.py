@@ -120,9 +120,19 @@ def tiktok_restricted(text):
     return any(phrase in text for phrase in ('too many requests', 'too many attempts', 'access denied', 'verify to continue', 'verify you are human', 'try again later', '操作过于频繁', '请求过于频繁', '访问受限', '请完成验证', '验证你是真人'))
 
 
+def search_input_verified(raw, query):
+    try:
+        result = json.loads(raw)
+        data = result.get('data', {})
+        return result.get('ok') is True and isinstance(data, dict) and data.get('verified') is True and data.get('actual') == query
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 def tiktok_search_matches(raw_url, query):
     try:
         value = json.loads(raw_url)
+        if isinstance(value, dict) and 'data' in value: value = value['data']
         if isinstance(value, dict): value = value.get('url') or value.get('value') or ''
         if not isinstance(value, str): return False
     except (ValueError, TypeError):
@@ -170,15 +180,13 @@ def capture(path, research_id, keyword, platform, *, session=None, close_session
             time.sleep(18 if platform == 'instagram' else 12)
             check_restriction()
             if platform == 'tiktok':
-                selector = 'input[placeholder*="Search" i], input[aria-label*="Search" i], input[type="search"]'
-                command('click', selector, '--nth', '0')
-                command('keys', 'Control+a')
-                command('type', selector, query, '--nth', '0')
-                command('keys', 'Enter')
+                selector = 'input[data-e2e="search-user-input"]'
+                filled = command('fill', selector, query)
+                if not search_input_verified(filled, query):
+                    raise RuntimeError('TikTok 搜索框未成功输入关键词')
+                command('click', 'button[data-e2e="search-box-button"]')
                 time.sleep(6)
                 check_restriction()
-                if not tiktok_search_matches(command('get', 'url'), query):
-                    command('click', 'form button[type="submit"]', '--nth', '0')
             time.sleep(12)
             if platform == 'tiktok' and not tiktok_search_matches(command('get', 'url'), query):
                 raise RuntimeError('TikTok 未进入对应关键词的搜索结果页')

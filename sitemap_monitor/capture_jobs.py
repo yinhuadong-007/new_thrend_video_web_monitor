@@ -150,7 +150,7 @@ def run(path, job_id):
             for research_id, keyword in items:
                 update_platform(path, job_id, platform, keyword=keyword)
                 previous = social_research.get_results(path, research_id)['platforms'].get(platform, {})
-                homepage_capture = platform == 'tiktok' and 'main-content-homepage' in previous.get('detail', '')
+                homepage_capture = platform == 'tiktok' and ('main-content-homepage' in previous.get('detail', '') or social_research.tiktok_restricted(previous.get('detail', '')))
                 if not (previous.get('screenshot') and previous.get('status') in ('captured', 'ok', 'scored') and not homepage_capture):
                     for attempt in range(1, 6):
                         result = social_research.capture(path, research_id, keyword, platform, session=session, close_session=False)
