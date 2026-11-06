@@ -73,6 +73,7 @@ def test_capture_does_not_lock_queue_database(tmp_path, monkeypatch):
         return SimpleNamespace(returncode=0,stdout='{}',stderr='')
     monkeypatch.setattr(social_research.time,'sleep',fake_sleep)
     monkeypatch.setattr(social_research.subprocess,'run',fake_run)
+    monkeypatch.setattr(social_research, 'tiktok_search_matches', lambda *_: True)
     thread=threading.Thread(target=social_research.capture,args=(db,1,'word','tiktok'))
     thread.start(); assert entered.wait(5)
     try:
@@ -114,6 +115,7 @@ def test_search_uses_input_not_query_url(tmp_path, monkeypatch):
         if 'screenshot' in args: Path(args[args.index('screenshot') + 1]).write_bytes(b'png')
         return SimpleNamespace(returncode=0, stdout='{}', stderr='')
     monkeypatch.setattr(social_research.subprocess, 'run', run)
+    monkeypatch.setattr(social_research, 'tiktok_search_matches', lambda *_: True)
     monkeypatch.setattr(social_research.time, 'sleep', lambda _: None)
     social_research.capture(tmp_path / 'a.db', 1, 'red cat', 'tiktok')
     assert any('type' in cmd and 'red cat' in cmd for cmd in calls)
@@ -174,6 +176,7 @@ def test_instagram_search_types_hashtag_without_spaces(tmp_path, monkeypatch):
         if 'screenshot' in args: Path(args[args.index('screenshot') + 1]).write_bytes(b'png')
         return SimpleNamespace(returncode=0, stdout='{}', stderr='')
     monkeypatch.setattr(social_research.subprocess, 'run', run)
+    monkeypatch.setattr(social_research, 'tiktok_search_matches', lambda *_: True)
     monkeypatch.setattr(social_research.time, 'sleep', lambda _: None)
     result = social_research.capture(tmp_path / 'a.db', 1, 'AA BB CC', 'instagram')
     assert result['query'] == '#AABBCC'
@@ -217,6 +220,7 @@ def test_capture_fixed_waits_fit_thirty_second_budget(tmp_path, monkeypatch):
         if 'screenshot' in args: Path(args[args.index('screenshot') + 1]).write_bytes(b'png')
         return SimpleNamespace(returncode=0, stdout='{}', stderr='')
     monkeypatch.setattr(social_research.subprocess, 'run', fake_run)
+    monkeypatch.setattr(social_research, 'tiktok_search_matches', lambda *_: True)
     monkeypatch.setattr(social_research.time, 'sleep', lambda seconds: waits.append(seconds))
     for platform in ('instagram','tiktok'):
         waits.clear()
@@ -287,6 +291,7 @@ def test_capture_screenshots_visible_page_without_scrolling(tmp_path, monkeypatc
         if 'screenshot' in args: Path(args[args.index('screenshot') + 1]).write_bytes(b'png')
         return SimpleNamespace(returncode=0, stdout='{}', stderr='')
     monkeypatch.setattr(social_research.subprocess, 'run', fake_run)
+    monkeypatch.setattr(social_research, 'tiktok_search_matches', lambda *_: True)
     monkeypatch.setattr(social_research.time, 'sleep', lambda _: None)
     for platform in ('instagram', 'tiktok'):
         calls.clear()
@@ -304,6 +309,7 @@ def test_opencli_commands_do_not_create_windows(tmp_path, monkeypatch):
         if 'screenshot' in args: Path(args[args.index('screenshot') + 1]).write_bytes(b'png')
         return SimpleNamespace(returncode=0, stdout='{}', stderr='')
     monkeypatch.setattr(social_research.subprocess, 'run', fake_run)
+    monkeypatch.setattr(social_research, 'tiktok_search_matches', lambda *_: True)
     monkeypatch.setattr(social_research.time, 'sleep', lambda _: None)
     monkeypatch.setattr(social_research.subprocess, 'CREATE_NO_WINDOW', 0x08000000, raising=False)
     social_research.capture(tmp_path / 'test.db', 1, 'word', 'tiktok')
@@ -345,8 +351,49 @@ def test_instagram_and_tiktok_capture_locks_do_not_block_each_other(tmp_path, mo
         if 'screenshot' in args: Path(args[args.index('screenshot') + 1]).write_bytes(b'png')
         return SimpleNamespace(returncode=0,stdout='{}',stderr='')
     monkeypatch.setattr(social_research.subprocess,'run',fake_run)
+    monkeypatch.setattr(social_research, 'tiktok_search_matches', lambda *_: True)
     monkeypatch.setattr(social_research.time,'sleep',lambda _: None)
     threads=[threading.Thread(target=lambda p=p: results.append(social_research.capture(db,1,'word',p))) for p in ('instagram','tiktok')]
     for thread in threads: thread.start()
     for thread in threads: thread.join(8)
     assert len(results)==2 and all(item['attempt_status']=='captured' for item in results)
+
+
+def test_tiktok_homepage_is_not_saved_as_search_result(tmp_path, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+    commands=[]
+    def run(args, **kwargs):
+        commands.append(args)
+        if 'get' in args and 'url' in args: return SimpleNamespace(returncode=0,stdout='https://www.tiktok.com/',stderr='')
+        if 'screenshot' in args: Path(args[args.index('screenshot')+1]).write_bytes(b'png')
+        return SimpleNamespace(returncode=0,stdout='{}',stderr='')
+    monkeypatch.setattr(social_research.subprocess,'run',run)
+    monkeypatch.setattr(social_research.time,'sleep',lambda _:None)
+    result=social_research.capture(tmp_path/'test.db',1,'Cupid','tiktok')
+    assert result['attempt_status']=='failed'
+    assert not any('screenshot' in cmd for cmd in commands)
+
+
+def test_tiktok_search_url_must_match_keyword():
+    assert social_research.tiktok_search_matches('https://www.tiktok.com/search?q=red+cat', 'red cat')
+    assert not social_research.tiktok_search_matches('https://www.tiktok.com/', 'red cat')
+    assert not social_research.tiktok_search_matches('https://www.tiktok.com/search?q=dog', 'red cat')
+
+
+def test_tiktok_submits_search_button_when_enter_does_not_navigate(tmp_path, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+    commands=[]; submitted=False
+    def run(args, **kwargs):
+        nonlocal submitted
+        commands.append(args)
+        if 'click' in args and 'form button[type="submit"]' in args: submitted=True
+        if 'get' in args and 'url' in args:
+            return SimpleNamespace(returncode=0, stdout='https://www.tiktok.com/search?q=Cupid' if submitted else 'https://www.tiktok.com/', stderr='')
+        if 'screenshot' in args: Path(args[args.index('screenshot')+1]).write_bytes(b'png')
+        return SimpleNamespace(returncode=0,stdout='{}',stderr='')
+    monkeypatch.setattr(social_research.subprocess,'run',run)
+    monkeypatch.setattr(social_research.time,'sleep',lambda _: None)
+    result=social_research.capture(tmp_path/'test.db',1,'Cupid','tiktok')
+    assert submitted and result['attempt_status']=='captured'

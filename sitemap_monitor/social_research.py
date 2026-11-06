@@ -7,7 +7,7 @@ import uuid
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, parse_qs
 
 PLATFORMS = ('tiktok', 'instagram')
 SAMPLE_SIZE = 10
@@ -120,6 +120,20 @@ def tiktok_restricted(text):
     return any(phrase in text for phrase in ('too many requests', 'too many attempts', 'access denied', 'verify to continue', 'verify you are human', 'try again later', '操作过于频繁', '请求过于频繁', '访问受限', '请完成验证', '验证你是真人'))
 
 
+def tiktok_search_matches(raw_url, query):
+    try:
+        value = json.loads(raw_url)
+        if isinstance(value, dict): value = value.get('url') or value.get('value') or ''
+        if not isinstance(value, str): return False
+    except (ValueError, TypeError):
+        value = raw_url.strip()
+    try:
+        url = urlsplit(value.strip())
+        return url.hostname in ('www.tiktok.com', 'tiktok.com') and url.path.rstrip('/') == '/search' and parse_qs(url.query).get('q', [''])[0].strip().casefold() == query.strip().casefold()
+    except ValueError:
+        return False
+
+
 def capture(path, research_id, keyword, platform, *, session=None, close_session=True):
     if platform not in PLATFORMS or not isinstance(keyword, str) or not keyword.strip():
         raise ValueError('Valid platform and keyword required')
@@ -163,7 +177,11 @@ def capture(path, research_id, keyword, platform, *, session=None, close_session
                 command('keys', 'Enter')
                 time.sleep(6)
                 check_restriction()
+                if not tiktok_search_matches(command('get', 'url'), query):
+                    command('click', 'form button[type="submit"]', '--nth', '0')
             time.sleep(12)
+            if platform == 'tiktok' and not tiktok_search_matches(command('get', 'url'), query):
+                raise RuntimeError('TikTok 未进入对应关键词的搜索结果页')
             state = command('state', '--diagnostics')
             if platform == 'tiktok' and tiktok_restricted(state): raise TikTokRestricted(state[-10000:])
             command('screenshot', str(directory / name))
