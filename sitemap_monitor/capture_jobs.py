@@ -7,12 +7,14 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from . import social_research
 
 
 def initialize(path):
     with sqlite3.connect(path, timeout=120) as db:
         db.execute('CREATE TABLE IF NOT EXISTS capture_jobs (id TEXT PRIMARY KEY, items TEXT NOT NULL, status TEXT NOT NULL, platform TEXT, keyword TEXT, done INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT "", pid INTEGER, updated REAL NOT NULL)')
+        db.execute("CREATE TABLE IF NOT EXISTS capture_platforms (job_id TEXT NOT NULL, platform TEXT NOT NULL, status TEXT NOT NULL, keyword TEXT NOT NULL DEFAULT '', done INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '', PRIMARY KEY(job_id,platform))")
 
 
 def get(path, job_id=None):
@@ -20,7 +22,10 @@ def get(path, job_id=None):
     with sqlite3.connect(path, timeout=120) as db:
         db.row_factory = sqlite3.Row
         row = db.execute('SELECT * FROM capture_jobs ' + ('WHERE id=?' if job_id else 'ORDER BY updated DESC LIMIT 1'), (job_id,) if job_id else ()).fetchone()
-        return dict(row) if row else None
+        if not row: return None
+        job = dict(row)
+        job['platforms'] = {r['platform']: dict(r) for r in db.execute('SELECT platform,status,keyword,done,total,failures,detail FROM capture_platforms WHERE job_id=?', (job['id'],))}
+        return job
 
 
 def reconcile(path):
@@ -66,6 +71,7 @@ def create(path, ids):
             items.append([i, row[0]])
         job_id = uuid.uuid4().hex
         db.execute('INSERT INTO capture_jobs(id,items,status,total,updated) VALUES (?,?,?,?,?)', (job_id,json.dumps(items,ensure_ascii=False),'starting',len(items)*2,time.time()))
+        db.executemany("INSERT INTO capture_platforms(job_id,platform,status,total) VALUES (?,?,?,?)", [(job_id, p, 'pending', len(items)) for p in ('instagram','tiktok')])
         db.execute('COMMIT')
     return get(path, job_id)
 
@@ -106,7 +112,9 @@ def stop(path, job_id):
     except Exception:
         update(path, job_id, status='running', detail='停止失败，请重试')
         raise
-    update(path, job_id, status='interrupted', detail='用户停止采集', keyword='')
+    with sqlite3.connect(path, timeout=120) as db:
+        db.execute("UPDATE capture_platforms SET status='interrupted', keyword='' WHERE job_id=? AND status IN ('running','pending')", (job_id,))
+        db.execute("UPDATE capture_jobs SET status='interrupted', detail='用户停止采集', keyword='', updated=? WHERE id=?", (time.time(), job_id))
     return get(path, job_id)
 
 
@@ -120,38 +128,56 @@ def launch(path, job_id):
         raise
 
 
+def update_platform(path, job_id, platform, **fields):
+    with sqlite3.connect(path, timeout=120, isolation_level=None) as db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('UPDATE capture_platforms SET ' + ','.join(k+'=?' for k in fields) + ' WHERE job_id=? AND platform=?', (*fields.values(), job_id, platform))
+        db.execute("""UPDATE capture_jobs SET done=(SELECT COALESCE(SUM(done),0) FROM capture_platforms WHERE job_id=?),
+            failures=(SELECT COALESCE(SUM(failures),0) FROM capture_platforms WHERE job_id=?), updated=? WHERE id=?""", (job_id, job_id, time.time(), job_id))
+        db.execute('COMMIT')
+
+
 def run(path, job_id):
     job = get(path, job_id)
     items = json.loads(job['items'])
-    done = failures = 0
     update(path, job_id, status='running', pid=os.getpid())
+
+    def worker(platform):
+        session = 'social-' + uuid.uuid4().hex[:12]
+        done = failures = 0
+        try:
+            update_platform(path, job_id, platform, status='running')
+            for research_id, keyword in items:
+                update_platform(path, job_id, platform, keyword=keyword)
+                previous = social_research.get_results(path, research_id)['platforms'].get(platform, {})
+                if not (previous.get('screenshot') and previous.get('status') in ('captured', 'ok', 'scored')):
+                    for attempt in range(1, 6):
+                        result = social_research.capture(path, research_id, keyword, platform, session=session, close_session=False)
+                        if platform != 'tiktok' or result.get('attempt_status') != 'restricted': break
+                        if attempt == 5:
+                            update_platform(path, job_id, platform, status='failed', failures=failures + 1, detail='TikTok 访问受限，已尝试 5 次')
+                            return
+                        update_platform(path, job_id, platform, detail=f'TikTok 访问受限（第 {attempt}/5 次），等待 5 分钟后重试')
+                        time.sleep(300)
+                        update_platform(path, job_id, platform, detail='')
+                    if result.get('attempt_status') != 'captured': failures += 1
+                done += 1
+                update_platform(path, job_id, platform, done=done, failures=failures)
+            update_platform(path, job_id, platform, status='failed' if failures else 'complete', keyword='')
+        except Exception as exc:
+            update_platform(path, job_id, platform, status='failed', detail=str(exc), failures=failures + 1)
+        finally:
+            try: social_research.close_session(session)
+            except Exception: pass
+
     try:
-        for platform in ('instagram', 'tiktok'):
-            session = 'social-' + uuid.uuid4().hex[:12]
-            try:
-                for research_id, keyword in items:
-                    update(path, job_id, platform=platform, keyword=keyword, done=done, failures=failures)
-                    previous = social_research.get_results(path, research_id)['platforms'].get(platform, {})
-                    if not (previous.get('screenshot') and previous.get('status') in ('captured', 'ok', 'scored')):
-                        for attempt in range(1, 6):
-                            result = social_research.capture(path, research_id, keyword, platform, session=session, close_session=False)
-                            if platform != 'tiktok' or result.get('attempt_status') != 'restricted':
-                                break
-                            if attempt == 5:
-                                update(path, job_id, status='failed', failures=failures + 1, detail='TikTok 访问受限，已尝试 5 次，本轮采集结束')
-                                return
-                            update(path, job_id, detail=f'TikTok 访问受限（第 {attempt}/5 次），等待 5 分钟后重试')
-                            time.sleep(300)
-                            update(path, job_id, detail='')
-                        if result.get('attempt_status') != 'captured': failures += 1
-                    done += 1
-                    update(path, job_id, done=done, failures=failures)
-            finally:
-                try: social_research.close_session(session)
-                except Exception: pass
-        update(path, job_id, status='complete' if not failures else 'failed', keyword='', failures=failures)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            list(executor.map(worker, ('instagram', 'tiktok')))
+        job = get(path, job_id)
+        problems = [p['detail'] for p in job['platforms'].values() if p['status'] == 'failed' and p['detail']]
+        update(path, job_id, status='failed' if job['failures'] else 'complete', keyword='', detail='；'.join(problems))
     except Exception as exc:
-        update(path, job_id, status='failed', detail=str(exc), done=done, failures=failures)
+        update(path, job_id, status='failed', detail=str(exc))
 
 
 if __name__ == '__main__':

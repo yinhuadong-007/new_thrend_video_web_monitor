@@ -136,7 +136,8 @@ def test_capture_job_runs_in_platform_order_and_preserves_saved_captures(tmp_pat
     monkeypatch.setattr(social_research, 'close_session', lambda _: None)
     job = capture_jobs.create(db, [a, b])
     capture_jobs.run(db, job['id'])
-    assert seen == [('instagram', b), ('tiktok', a), ('tiktok', b)]
+    assert [x for x in seen if x[0]=='instagram'] == [('instagram', b)]
+    assert [x for x in seen if x[0]=='tiktok'] == [('tiktok', a), ('tiktok', b)]
     assert capture_jobs.get(db, job['id'])['status'] == 'complete'
     assert social_research.get_results(db, a)['platforms']['instagram']['screenshot'] == 'old.png'
 
@@ -308,3 +309,44 @@ def test_opencli_commands_do_not_create_windows(tmp_path, monkeypatch):
     social_research.capture(tmp_path / 'test.db', 1, 'word', 'tiktok')
     social_research.close_session('test-session')
     assert options and all(option.get('creationflags') == 0x08000000 for option in options)
+
+
+def test_platform_workers_run_concurrently_and_report_progress(tmp_path, monkeypatch):
+    import threading
+    from sitemap_monitor import capture_jobs, keyword_research
+    db=tmp_path/'test.db'
+    item=keyword_research.create_social_pending(db,'First')
+    job=capture_jobs.create(db,[item])
+    barrier=threading.Barrier(2, timeout=4)
+    calls=[]
+    def capture(path, rid, keyword, platform, **kwargs):
+        calls.append(platform)
+        barrier.wait()
+        social_research.record_capture(path, rid, platform, keyword, platform+'.png', 'captured')
+        return {'attempt_status':'captured'}
+    monkeypatch.setattr(social_research,'capture',capture)
+    monkeypatch.setattr(social_research,'close_session',lambda _: None)
+    capture_jobs.run(db,job['id'])
+    result=capture_jobs.get(db,job['id'])
+    assert set(calls)=={'instagram','tiktok'}
+    assert result['status']=='complete' and result['done']==2
+    assert result['platforms']['instagram']['done']==1 and result['platforms']['tiktok']['done']==1
+
+
+def test_instagram_and_tiktok_capture_locks_do_not_block_each_other(tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    from pathlib import Path
+    db=tmp_path/'test.db'
+    barrier=threading.Barrier(2, timeout=4)
+    results=[]
+    def fake_run(args,**kwargs):
+        if 'open' in args: barrier.wait()
+        if 'screenshot' in args: Path(args[args.index('screenshot') + 1]).write_bytes(b'png')
+        return SimpleNamespace(returncode=0,stdout='{}',stderr='')
+    monkeypatch.setattr(social_research.subprocess,'run',fake_run)
+    monkeypatch.setattr(social_research.time,'sleep',lambda _: None)
+    threads=[threading.Thread(target=lambda p=p: results.append(social_research.capture(db,1,'word',p))) for p in ('instagram','tiktok')]
+    for thread in threads: thread.start()
+    for thread in threads: thread.join(8)
+    assert len(results)==2 and all(item['attempt_status']=='captured' for item in results)

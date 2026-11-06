@@ -143,7 +143,7 @@ def capture(path, research_id, keyword, platform, *, session=None, close_session
     status, detail = 'failed', ''
     # Keep the cross-process search throttle separate from the application DB:
     # screenshots take minutes, and must not block queue and progress writes.
-    lock_path = str(Path(path).resolve()) + '.social-search-lock.sqlite3'
+    lock_path = str(Path(path).resolve()) + f'.social-search-{platform}-lock.sqlite3'
     db = sqlite3.connect(lock_path, timeout=180, isolation_level=None)
     try:
         db.execute('CREATE TABLE IF NOT EXISTS social_search_lock (id INTEGER PRIMARY KEY CHECK(id=1), finished REAL NOT NULL)')

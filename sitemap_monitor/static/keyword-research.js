@@ -98,7 +98,13 @@ async function pollCapture() {
   captureStop.disabled = job.status !== 'running';
   captureButton.disabled = busy;
   const names = {starting:'正在启动', running:'采集中', stopping:'正在停止', complete:'采集完成', failed:'采集结束，存在失败', interrupted:'任务中断，可重新点击继续'};
-  captureStatus.textContent = `${names[job.status] || job.status}：${job.done}/${job.total} · 失败 ${job.failures}${job.keyword ? ` · ${job.platform === 'instagram' ? 'Instagram' : 'TikTok'}：${job.keyword}` : ''}${job.detail ? ` · ${job.detail}` : ''}`;
+  const platformProgress = ['instagram','tiktok'].map(key => {
+   const p = job.platforms?.[key];
+   if (!p) return '';
+   const name = key === 'instagram' ? 'Instagram' : 'TikTok';
+   return `${name} ${p.done}/${p.total}${p.keyword ? `（${p.keyword}）` : ''}${p.detail ? `：${p.detail}` : ''}`;
+  }).filter(Boolean).join(' · ');
+  captureStatus.textContent = `${names[job.status] || job.status}：${job.done}/${job.total} · 失败 ${job.failures}${platformProgress ? ` · ${platformProgress}` : ''}${job.detail ? ` · ${job.detail}` : ''}`;
   const progress = `${job.id}:${job.done}`;
   const updated = captureProgress !== null && captureProgress !== progress;
   captureProgress = progress;
