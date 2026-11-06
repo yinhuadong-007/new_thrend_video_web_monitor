@@ -66,6 +66,7 @@ captureStop.addEventListener('click', async () => {
  } catch (e) { captureStatus.textContent = e.message; await pollCapture(); }
 });
 let captureBusy = false;
+let captureProgress = null;
 captureButton.addEventListener('click', async () => {
  const ids = data.filter(x => x.active && filter.value !== 'inactive' && (includePopliqo.checked || !x.in_popliqo)).map(x => x.id);
  if (!ids.length) { captureStatus.textContent = '当前筛选结果没有已入库的关键词。'; return; }
@@ -89,7 +90,10 @@ async function pollCapture() {
   captureButton.disabled = busy;
   const names = {starting:'正在启动', running:'采集中', stopping:'正在停止', complete:'采集完成', failed:'采集结束，存在失败', interrupted:'任务中断，可重新点击继续'};
   captureStatus.textContent = `${names[job.status] || job.status}：${job.done}/${job.total} · 失败 ${job.failures}${job.keyword ? ` · ${job.platform === 'instagram' ? 'Instagram' : 'TikTok'}：${job.keyword}` : ''}${job.detail ? ` · ${job.detail}` : ''}`;
-  if (captureBusy && !busy) await load();
+  const progress = `${job.id}:${job.done}`;
+  const updated = captureProgress !== null && captureProgress !== progress;
+  captureProgress = progress;
+  if (updated || (captureBusy && !busy)) await load();
   captureBusy = busy;
  } catch (_) { captureStatus.textContent = '暂时无法获取采集进度。'; }
 }
