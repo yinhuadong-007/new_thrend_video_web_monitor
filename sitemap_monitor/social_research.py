@@ -163,22 +163,10 @@ def capture(path, research_id, keyword, platform, *, session=None, close_session
                 command('keys', 'Enter')
                 time.sleep(6)
                 check_restriction()
-            if platform == 'tiktok':
-                # TikTok scrolls inside its own main element, not the page.
-                command('eval', "(()=>{const e=document.querySelector('#grid-main');if(e)e.scrollTop=e.scrollHeight})()")
-                time.sleep(6)
-                command('eval', "(()=>{const e=document.querySelector('#grid-main');if(e){e.style.height='auto';e.style.maxHeight='none';e.style.overflow='visible'}document.documentElement.style.overflow='auto';document.body.style.overflow='auto'})()")
-                # Expanded result cards need extra time to paint their lazy images.
-                time.sleep(6)
-            else:
-                # Instagram lazily loads reels as they enter the viewport.
-                for offset in (800, 1600, 2400, 3200):
-                    command('eval', f'window.scrollTo(0,{offset})')
-                    time.sleep(2)
-                time.sleep(4)
+            time.sleep(12)
             state = command('state', '--diagnostics')
             if platform == 'tiktok' and tiktok_restricted(state): raise TikTokRestricted(state[-10000:])
-            command('screenshot', str(directory / name), '--full-page')
+            command('screenshot', str(directory / name))
             if not (directory / name).is_file():
                 raise RuntimeError('OpenCLI did not save a screenshot')
             status, detail = 'captured', state[-10000:]

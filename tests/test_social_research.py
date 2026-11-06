@@ -275,3 +275,20 @@ def test_delete_screenshot_rejects_stale_image(tmp_path):
     client = create_app(db).test_client()
     assert client.delete('/api/keyword-research/8/social/instagram', json={'screenshot':'old.png'}).status_code == 409
     assert social_research.get_results(db, 8)['platforms']['instagram']['screenshot'] == 'new.png'
+
+
+def test_capture_screenshots_visible_page_without_scrolling(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from pathlib import Path
+    calls = []
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        if 'screenshot' in args: Path(args[args.index('screenshot') + 1]).write_bytes(b'png')
+        return SimpleNamespace(returncode=0, stdout='{}', stderr='')
+    monkeypatch.setattr(social_research.subprocess, 'run', fake_run)
+    monkeypatch.setattr(social_research.time, 'sleep', lambda _: None)
+    for platform in ('instagram', 'tiktok'):
+        calls.clear()
+        social_research.capture(tmp_path / (platform + '.db'), 1, 'word', platform)
+        assert not any('scroll' in ' '.join(cmd).lower() for cmd in calls)
+        assert all('--full-page' not in cmd for cmd in calls)
