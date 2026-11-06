@@ -16,7 +16,7 @@ def test_readme_documents_local_mcp_and_secure_tunnel():
     assert "Secure MCP Tunnel" in readme
 
 
-def test_server_registers_exactly_five_controlled_tools(tmp_path):
+def test_server_registers_keyword_label_tool(tmp_path):
     from sitemap_monitor.mcp_server import create_mcp_server
 
     server = create_mcp_server(tmp_path / "monitor.db")
@@ -26,8 +26,15 @@ def test_server_registers_exactly_five_controlled_tools(tmp_path):
     assert {tool.name for tool in tools} == {
         "refresh_sites_if_needed", "get_recent_template_candidates",
         "save_template_report", "list_template_reports", "get_template_report",
+        "set_report_keyword_names", "get_pending_new_url_analyses",
+        "save_new_url_analyses", "review_template_inventory",
+        "get_pending_popliqo_analyses", "save_popliqo_analyses",
+        "list_scored_keyword_research", "save_scored_keyword_research", "get_keyword_first_appearance_groups",
+        "create_keyword_social_research", "capture_keyword_social_search", "save_keyword_social_scores", "save_keyword_social_platform_score",
+        "start_social_research_job", "list_social_research_jobs", "claim_social_research_item",
+        "renew_social_research_item", "finish_social_research_item", "retry_social_research_items", "save_claimed_social_platform_score",
     }
-    assert len(tools) == 5
+    assert len(tools) == 25
     schemas = {tool.name: tool.inputSchema for tool in tools}
     assert schemas["refresh_sites_if_needed"]["properties"] == {}
     assert schemas["list_template_reports"]["properties"] == {}
@@ -37,7 +44,83 @@ def test_server_registers_exactly_five_controlled_tools(tmp_path):
         "candidate_batch_id", "summary", "refresh_summary", "labels", "items",
     }
     assert set(schemas["get_template_report"]["properties"]) == {"report_id"}
+    assert set(schemas["set_report_keyword_names"]["properties"]) == {"report_id", "labels"}
+    assert set(schemas["get_pending_new_url_analyses"]["properties"]) == {"limit"}
+    assert set(schemas["save_new_url_analyses"]["properties"]) == {"results"}
+    assert set(schemas["review_template_inventory"]["properties"]) == {"results"}
+    assert set(schemas["get_pending_popliqo_analyses"]["properties"]) == {"limit"}
+    assert set(schemas["save_popliqo_analyses"]["properties"]) == {"results"}
     json.dumps([tool.model_dump(mode="json") for tool in tools], allow_nan=False)
+
+
+def test_new_link_analysis_tools_persist_results_and_times(tmp_path):
+    from sitemap_monitor.mcp_server import create_mcp_server
+
+    base = '''<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+        <url><loc>https://example.com/</loc></url></urlset>'''
+    changed = base.replace('</urlset>',
+        '<url><loc>https://example.com/template/new</loc>'
+        '<lastmod>2026-11-03</lastmod></url></urlset>')
+    responses = iter([base, changed])
+    database = tmp_path / "monitor.db"
+    monitor = SitemapMonitor(database, fetch=lambda _: next(responses))
+    monitor.crawl()
+    crawl = monitor.crawl()
+
+    async def scenario():
+        async with create_connected_server_and_client_session(create_mcp_server(database)) as client:
+            pending = await call_json(client, "get_pending_new_url_analyses")
+            assert len(pending) == 1
+            assert pending[0]["discovered_at"] == crawl["finished_at"]
+            result = dict(site_id=crawl["site_id"], crawl_id=crawl["id"],
+                          url="https://example.com/template/new", label="template",
+                          keyword_name="New", analysis_note="Named template")
+            saved = await call_json(client, "save_new_url_analyses", {"results": [result]})
+            assert saved[0]["analyzed_at"]
+            assert saved[0]["sitemap_lastmod"] == "2026-11-03"
+            assert await call_json(client, "get_pending_new_url_analyses") == []
+
+    asyncio.run(scenario())
+
+
+def test_candidate_runs_incrementally_queue_popliqo_and_require_agent_analysis(tmp_path, monkeypatch):
+    from sitemap_monitor.mcp_server import create_mcp_server
+
+    versions = [
+        ['https://popliqo.com/template/first'],
+        ['https://popliqo.com/template/first', 'https://popliqo.com/template/second'],
+    ]
+    def fetch(_monitor, url):
+        links = versions.pop(0) if url == 'https://popliqo.com/sitemap.xml' else []
+        return '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + ''.join(
+            f'<url><loc>{link}</loc><lastmod>2026-11-03</lastmod></url>' for link in links
+        ) + '</urlset>'
+    monkeypatch.setattr(SitemapMonitor, '_fetch_sitemap', fetch)
+    database = tmp_path / 'monitor.db'
+
+    async def scenario():
+        async with create_connected_server_and_client_session(create_mcp_server(database)) as client:
+            first = await call_json(client, 'get_recent_template_candidates')
+            assert first['popliqo_refresh']['new_links'] == 1
+            assert first['pending_popliqo_count'] == 1
+            pending = await call_json(client, 'get_pending_popliqo_analyses')
+            assert [row['slug'] for row in pending] == ['first']
+            saved = await call_json(client, 'save_popliqo_analyses', {'results': [{
+                'kind': 'template', 'slug': 'first', 'label': 'template',
+                'keyword_name': 'First', 'analysis_note': 'Reviewed direct template page',
+            }]})
+            assert saved[0]['analyzed_at']
+            second = await call_json(client, 'get_recent_template_candidates')
+            assert second['popliqo_refresh']['new_links'] == 1
+            assert [row['slug'] for row in await call_json(client, 'get_pending_popliqo_analyses')] == ['second']
+            blocked = await client.call_tool('save_template_report', {
+                'candidate_batch_id': second['candidate_batch_id'], 'summary': '',
+                'refresh_summary': [], 'labels': [], 'items': [],
+            })
+            assert blocked.isError is True
+            assert 'pending Popliqo links' in blocked.content[0].text
+
+    asyncio.run(scenario())
 
 
 @pytest.fixture
@@ -115,7 +198,8 @@ def test_candidate_tool_returns_distinct_persisted_batch_ids(configured_monitor)
             "crawl_id": monitor.list_crawls()[0]["id"],
             "url": "https://example.com/templates/shared",
             "normalized_url": "https://example.com/templates/shared",
-            "lastmod": lastmod, "path_group": "templates", "label": None,
+            "lastmod": lastmod, "first_appeared_at": lastmod, "path_group": "templates", "label": None,
+            "keyword_name": None, "inventory_confidence": None,
         }]
         assert datetime.fromisoformat(first["window_end"]) - datetime.fromisoformat(first["window_start"]) == timedelta(days=3)
         assert datetime.fromisoformat(second["window_end"]) - datetime.fromisoformat(second["window_start"]) == timedelta(days=1)
@@ -201,7 +285,7 @@ def test_report_tools_round_trip_persisted_detail_and_missing_report(configured_
             missing = await call_json(client, "get_template_report", {"report_id": 999999})
         assert detail == saved
         assert missing is None
-        assert listing == [{key: value for key, value in saved.items() if key != "items"}]
+        assert listing == [{key: value for key, value in saved.items() if key not in ("items", "keyword_groups")}]
         assert saved["candidate_batch_id"] == batch["candidate_batch_id"]
         assert saved["summary"] == "Agent selected one template."
         assert saved["item_count"] == 1
@@ -235,3 +319,24 @@ def test_main_selects_database_and_starts_only_stdio(tmp_path, monkeypatch, data
 
     assert transports == [{"transport": "stdio"}]
     assert (tmp_path / (database_option or "data/monitor.db")).is_file()
+
+
+def test_social_job_freezes_scope_and_excludes_popliqo_by_default(tmp_path):
+    from sitemap_monitor.keyword_research import create_social_pending
+    from sitemap_monitor.mcp_server import create_mcp_server
+    from sitemap_monitor.service import SitemapMonitor
+    database=tmp_path/'monitor.db'
+    sitemap='<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://popliqo.com/template/flamingo-float-ai-video</loc></url></urlset>'
+    monitor=SitemapMonitor(database,fetch=lambda _:sitemap)
+    monitor.refresh_popliqo_reference()
+    create_social_pending(database,'Flamingo Float')
+    create_social_pending(database,'New Scene')
+    async def scenario():
+        async with create_connected_server_and_client_session(create_mcp_server(database)) as client:
+            job=await call_json(client,'start_social_research_job')
+            assert job['total']==1 and job['items'][0]['keyword_name']=='New Scene'
+            item=await call_json(client,'claim_social_research_item',{'job_id':job['id']})
+            assert item['keyword_name']=='New Scene'
+            done=await call_json(client,'finish_social_research_item',{'job_id':job['id'],'research_id':item['research_id'],'token':item['token'],'status':'needs_review','detail':'insufficient covers'})
+            assert done['counts']['needs_review']==1
+    asyncio.run(scenario())

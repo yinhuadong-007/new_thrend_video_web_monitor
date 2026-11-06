@@ -1,0 +1,51 @@
+const rows = document.querySelector('#research-rows');
+const status = document.querySelector('#research-status');
+const filter = document.querySelector('#research-filter');
+const includePopliqo = document.querySelector('#research-include-popliqo');
+const dialog = document.querySelector('#research-dialog');
+const dialogTitle = document.querySelector('#research-dialog-title');
+const dialogScore = document.querySelector('#research-dialog-score');
+const dialogBody = document.querySelector('#research-dialog-body');
+let data = [];
+const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const socialImage = (item, platform, label) => { const p = item.social?.platforms?.[platform]; return p?.screenshot ? `<a class="social-shot" href="/social-screenshots/${encodeURIComponent(p.screenshot)}" target="_blank" rel="noopener noreferrer"><img src="/social-screenshots/${encodeURIComponent(p.screenshot)}" alt="${label}搜索截图" loading="lazy"><span>${label} ${p.score == null ? '待验证' : `${p.score} / 100`}</span></a>` : `<span class="social-shot-placeholder">${label}<br>暂无截图</span>`; };
+const socialDetails = item => ['tiktok', 'instagram'].map(key => { const p = item.social?.platforms?.[key]; const label = key === 'tiktok' ? 'TikTok' : 'Instagram'; if (!p) return `<p>${label}：待采集</p>`; if (p.score == null) return `<p>${label}：${p.status === 'failed' ? '采集失败' : '待核验或样本不足'}（${esc(p.query)}）</p>`; return `<p>${label}：${esc(p.score)} / 100，匹配 ${esc(p.matching_count)} / ${esc(p.sample_count)} 个封面。${esc(p.note)}</p>`; }).join('');
+const labels = {demand:'需求与趋势', appeal:'吸引力与传播', feasibility:'实现与扩展', competition:'竞争与差异化', timing:'时机与持续性'};
+function render() {
+ const matching = data.filter(x => filter.value === 'all' || x.active === (filter.value === 'active'));
+ const visible = matching.filter(x => includePopliqo.checked || !x.in_popliqo).sort((a, b) => (b.social?.total ?? -1) - (a.social?.total ?? -1));
+ const hidden = matching.length - visible.length;
+ status.textContent = `显示 ${visible.length} 条记录${hidden ? ` · 已隐藏 Popliqo 已有关键词 ${hidden} 条` : ''}`;
+ rows.innerHTML = visible.map(x => `<tr><td><strong>${esc(x.keyword_name)}</strong><div class="social-shots">${socialImage(x, 'tiktok', 'TikTok')}${socialImage(x, 'instagram', 'Instagram')}</div></td><td>${x.social?.total == null ? '待验证' : `${esc(x.social.total)} / 200<br>${esc(x.social.verdict)}`}</td><td>${x.active ? '已入库' : '已取消入库'}</td><td>${esc(new Date(x.created_at).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai'}))}</td><td><button type="button" class="inventory-link-button" data-view-id="${x.id}" aria-haspopup="dialog">查看分析</button></td><td>${x.active ? `<button type="button" data-id="${x.id}">取消入库</button>` : '—'}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">当前筛选条件下暂无记录。</td></tr>';
+}
+async function load() { try { const r = await fetch('/api/keyword-research?recent_days=3'); if (!r.ok) throw new Error('请求失败'); data = await r.json(); render(); } catch(e) { status.textContent = `加载失败：${e.message}`; } }
+filter.addEventListener('change', render);
+includePopliqo.addEventListener('change', render);
+document.querySelector('#research-dialog-close').addEventListener('click', () => dialog.close());
+rows.addEventListener('click', e => {
+ const button = e.target.closest('button[data-view-id]');
+ if (!button) return;
+ const item = data.find(x => String(x.id) === button.dataset.viewId);
+ if (!item) return;
+ dialogTitle.textContent = item.keyword_name;
+ dialogScore.textContent = item.social?.total == null ? '新评分：待验证' : `相似度总分：${item.social.total} / 200 · ${item.social.verdict}`;
+ dialogBody.innerHTML = `<div class="social-shots">${socialImage(item, 'tiktok', 'TikTok')}${socialImage(item, 'instagram', 'Instagram')}</div>${socialDetails(item)}${item.analysis === '新版社交平台截图评分待验证' ? '' : `<p class="muted">旧版评分：${esc(item.score)} / 100</p>`}<div class="research-score-list">${Object.entries(labels).map(([k,v]) => `<span>${esc(v)}：${esc(item.scores[k])}</span>`).join('')}</div><h3>分析详情</h3><p class="research-analysis">${esc(item.analysis)}</p><h3>来源</h3><ul class="research-sources">${item.sources.map(url => `<li><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a></li>`).join('')}</ul>`;
+ dialog.showModal();
+});
+rows.addEventListener('click', async e => { const button = e.target.closest('button[data-id]'); if (!button || !confirm('取消入库后，这个关键词可在后续任务中重新分析。确定继续吗？')) return; button.disabled = true; try { const r = await fetch(`/api/keyword-research/${button.dataset.id}`, {method:'DELETE'}); if (!r.ok) throw new Error('操作失败'); await load(); } catch(e) { status.textContent = e.message; button.disabled = false; } });
+load();
+
+async function loadSocialJob() {
+ try {
+  const response = await fetch('/api/social-jobs');
+  if (!response.ok) return;
+  const jobs = await response.json();
+  const job = jobs[0];
+  const target = document.querySelector('#social-job-status');
+  if (!target || !job) return;
+  const c = job.counts;
+  target.textContent = `截图评分任务：共 ${job.total} 条 · 已完成 ${c.complete} · 排队 ${c.pending} · 处理中 ${c.running} · 待核验 ${c.needs_review} · 失败 ${c.failed}${job.finished_at ? ' · 本轮已结束' : ''}`;
+ } catch (_) { /* Keep the rest of the page usable when job status is unavailable. */ }
+}
+loadSocialJob();
+setInterval(loadSocialJob, 15000);

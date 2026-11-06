@@ -33,6 +33,33 @@ TWO_URL_SITEMAP = SITEMAP.replace("scenarios/example", "templates/one")
 REPORT_NOW = datetime(2026, 11, 3, tzinfo=timezone.utc)
 
 
+def test_baseline_urls_remain_excluded_after_later_crawls(tmp_path):
+    payload = candidate_sitemap(
+        ("https://example.com/templates/recent", "2026-11-02T12:00:00Z"),
+        ("https://example.com/templates/missing", ""),
+        ("https://example.com/templates/invalid", "invalid"),
+        ("https://example.com/templates/old", "2026-10-01"),
+    )
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: payload)
+    baseline = monitor.crawl()
+    assert baseline["is_baseline"]
+    with monitor._connection() as connection:
+        connection.execute("UPDATE seen_urls SET first_appeared_at = ?", ("2026-11-02T12:00:00Z",))
+        connection.execute("UPDATE crawl_url_snapshots SET effective_lastmod = ? WHERE lastmod IN (?, ?)", ("2026-11-02T12:00:00Z", "", "invalid"))
+    first = monitor.get_recent_template_candidates(now=REPORT_NOW)
+    assert first["candidates"] == []
+    second_crawl = monitor.crawl()
+    assert not second_crawl["is_baseline"]
+    second = monitor.get_recent_template_candidates(now=REPORT_NOW)
+    assert second["candidates"] == []
+    monitor.fetch = lambda _: payload.replace("</urlset>", '<url><loc>https://example.com/templates/new</loc><lastmod>2020-01-01</lastmod></url></urlset>')
+    increment = monitor.crawl()
+    with monitor._connection() as connection:
+        connection.execute("UPDATE crawls SET finished_at = ? WHERE id = ?", ("2026-11-02T12:00:00Z", increment["id"]))
+    third = monitor.get_recent_template_candidates(now=REPORT_NOW)
+    assert [row["url"].rsplit("/", 1)[-1] for row in third["candidates"]] == ["new"]
+
+
 @pytest.mark.parametrize("first_lastmod, second_lastmod, expected_lastmod, expected_suffix", [
     ("2026-10-01", "2026-11-02", "2026-11-02", "item"),
     ("", "2026-11-02", "2026-11-02", "item"),
@@ -144,7 +171,7 @@ def test_template_report_persists_cross_site_counts_order_and_audit_sources(tmp_
     assert all(source["captured_at"] for source in sources)
     reopened = SitemapMonitor(monitor.database_path)
     assert reopened.get_template_report(report["id"]) == report
-    assert reopened.list_template_reports() == [{key: value for key, value in report.items() if key != "items"}]
+    assert reopened.list_template_reports() == [{key: value for key, value in report.items() if key not in ("items", "keyword_groups")}]
     assert reopened.get_template_report(999999) is None
 
 
@@ -497,7 +524,8 @@ def test_recent_candidates_preserve_raw_records_and_deduplicate_within_each_site
     assert sorted(result["candidates"], key=lambda item: item["site_id"]) == [
         {"site_id": crawl["site_id"], "site_name": name, "crawl_id": crawl["id"],
          "url": raw_url, "normalized_url": "https://example.com/templates/item",
-         "lastmod": "2026-11-02", "path_group": "templates", "label": None}
+             "lastmod": "2026-11-02", "first_appeared_at": "2026-11-02", "path_group": "templates", "label": None,
+             "keyword_name": None, "inventory_confidence": None}
         for crawl, name in ((first, "Genematic"), (second, "Other"))
     ]
 
@@ -715,6 +743,402 @@ def test_later_crawl_persists_only_previously_unseen_urls(tmp_path: Path):
             "priority": "0.5",
         }
     ]
+
+
+def test_new_links_enter_durable_analysis_queue_with_all_times(tmp_path: Path):
+    responses = iter([SITEMAP, SITEMAP.replace(
+        "</urlset>",
+        '<url><loc>https://genematic.ai/scenarios/fresh</loc>'
+        '<lastmod>2026-09-18T09:00:00Z</lastmod></url></urlset>',
+    )])
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: next(responses))
+    monitor.crawl()
+    crawl = monitor.crawl()
+    pending = monitor.get_pending_new_url_analyses()
+    assert len(pending) == 1
+    assert pending[0]["url"] == "https://genematic.ai/scenarios/fresh"
+    assert pending[0]["crawl_id"] == crawl["id"]
+    assert pending[0]["sitemap_lastmod"] == "2026-09-18T09:00:00Z"
+    assert pending[0]["discovered_at"] == crawl["finished_at"]
+    assert pending[0]["status"] == "pending"
+    assert pending[0]["analyzed_at"] is None
+
+
+def test_new_link_analysis_result_is_persisted_and_retry_is_idempotent(tmp_path: Path):
+    responses = iter([SITEMAP, SITEMAP.replace(
+        "</urlset>",
+        '<url><loc>https://genematic.ai/scenarios/fresh</loc>'
+        '<lastmod>2026-09-18T09:00:00Z</lastmod></url></urlset>',
+    )])
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: next(responses))
+    monitor.crawl()
+    crawl = monitor.crawl()
+    result = dict(site_id=crawl["site_id"], crawl_id=crawl["id"],
+                  url="https://genematic.ai/scenarios/fresh", label="template",
+                  keyword_name="Fresh", analysis_note="Named scenario page")
+    saved = monitor.save_new_url_analyses([result])
+    assert saved[0]["status"] == "analyzed"
+    assert saved[0]["analyzed_at"]
+    assert saved[0]["discovered_at"] == crawl["finished_at"]
+    assert saved[0]["sitemap_lastmod"] == "2026-09-18T09:00:00Z"
+    assert monitor.get_pending_new_url_analyses() == []
+    assert monitor.save_new_url_analyses([result])[0]["analyzed_at"] == saved[0]["analyzed_at"]
+    with sqlite3.connect(monitor.database_path) as connection:
+        assert connection.execute("SELECT label, keyword_name FROM url_analysis_tags WHERE normalized_url = ?",
+                                  (result["url"],)).fetchone() == ("template", "Fresh")
+
+
+def test_invalid_new_link_analysis_batch_rolls_back(tmp_path: Path):
+    responses = iter([SITEMAP, SITEMAP.replace(
+        "</urlset>",
+        '<url><loc>https://genematic.ai/scenarios/fresh</loc></url>'
+        '<url><loc>https://genematic.ai/feed/news</loc></url></urlset>',
+    )])
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: next(responses))
+    monitor.crawl()
+    crawl = monitor.crawl()
+    first = dict(site_id=crawl["site_id"], crawl_id=crawl["id"],
+                 url="https://genematic.ai/scenarios/fresh", label="template",
+                 keyword_name="Fresh", analysis_note="Scenario")
+    bad = dict(site_id=crawl["site_id"], crawl_id=999999,
+               url="https://genematic.ai/feed/news", label="ignored",
+               analysis_note="Editorial")
+    with pytest.raises(ValueError):
+        monitor.save_new_url_analyses([first, bad])
+    assert len(monitor.get_pending_new_url_analyses()) == 2
+
+
+def test_existing_new_links_are_backfilled_into_analysis_queue(tmp_path: Path):
+    responses = iter([SITEMAP, SITEMAP.replace(
+        "</urlset>",
+        '<url><loc>https://genematic.ai/feed/news</loc>'
+        '<lastmod>2026-09-18</lastmod></url></urlset>',
+    )])
+    database = tmp_path / "monitor.db"
+    monitor = SitemapMonitor(database, fetch=lambda _: next(responses))
+    monitor.crawl()
+    crawl = monitor.crawl()
+    with sqlite3.connect(database) as connection:
+        connection.execute("DROP TRIGGER sync_new_url_analyses_tag_insert")
+        connection.execute("DROP TRIGGER sync_new_url_analyses_tag_update")
+        connection.execute("DROP TABLE new_url_analyses")
+    reopened = SitemapMonitor(database)
+    pending = reopened.get_pending_new_url_analyses()
+    assert len(pending) == 1
+    assert pending[0]["discovered_at"] == crawl["finished_at"]
+    assert pending[0]["sitemap_lastmod"] == "2026-09-18"
+    assert pending[0]["normalized_url"] == "https://genematic.ai/feed/news"
+
+
+def test_non_template_new_link_analysis_is_saved_without_keyword(tmp_path: Path):
+    responses = iter([SITEMAP, SITEMAP.replace(
+        "</urlset>", '<url><loc>https://genematic.ai/feed/news</loc></url></urlset>',
+    )])
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: next(responses))
+    monitor.crawl()
+    crawl = monitor.crawl()
+    saved = monitor.save_new_url_analyses([dict(
+        site_id=crawl["site_id"], crawl_id=crawl["id"],
+        url="https://genematic.ai/feed/news", label="ignored",
+        analysis_note="News article",
+    )])
+    assert saved[0]["label"] == "ignored"
+    assert saved[0]["keyword_name"] == ""
+    assert saved[0]["analyzed_at"]
+
+
+def test_existing_inventory_is_saved_and_time_filtered_per_group(tmp_path: Path):
+    payload = candidate_sitemap(
+        ("https://example.com/template/recent", "2026-11-02T10:00:00Z"),
+        ("https://example.com/fr/template/recent", "2026-10-20T10:00:00Z"),
+        ("https://example.com/template/old", "2026-10-20T10:00:00Z"),
+    )
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: payload)
+    crawl = monitor.crawl()
+    site_id = crawl["site_id"]
+    items = [
+        dict(site_id=site_id, kind="template", slug="recent", keyword_name="Recent",
+             confidence="direct", urls=["https://example.com/template/recent",
+                                         "https://example.com/fr/template/recent"]),
+        dict(site_id=site_id, kind="template", slug="old", keyword_name="Old",
+             confidence="review", urls=["https://example.com/template/old"]),
+    ]
+    assert monitor.import_template_inventory(items)["links"] == 3
+    assert monitor.import_template_inventory(items)["links"] == 3
+    recent = monitor.get_template_inventory(
+        start=datetime(2026, 11, 1, tzinfo=timezone.utc),
+        end=REPORT_NOW,
+    )
+    assert recent["template_count"] == 0
+    recent = monitor.get_template_inventory(
+        start=datetime(2026, 11, 1, tzinfo=timezone.utc),
+        end=REPORT_NOW, time_basis="latest",
+    )
+    assert recent["template_count"] == 1
+    assert recent["groups"][0]["keyword_name"] == "Recent"
+    assert {x["url"] for x in recent["groups"][0]["links"]} == {
+        "https://example.com/template/recent", "https://example.com/fr/template/recent"}
+    with sqlite3.connect(monitor.database_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM template_inventory_links").fetchone()[0] == 3
+    older = monitor.get_template_inventory(
+        start=datetime(2026, 10, 19, tzinfo=timezone.utc),
+        end=datetime(2026, 10, 21, tzinfo=timezone.utc),
+    )
+    assert {g["keyword_name"] for g in older["groups"]} == {"Recent", "Old"}
+    monitor.update_site(site_id, "Genematic", "https://genematic.ai/sitemap.xml", False)
+    assert monitor.get_template_inventory(start=datetime(2026, 11, 1, tzinfo=timezone.utc), end=REPORT_NOW)["template_count"] == 0
+
+
+def test_inventory_lastmod_follows_later_crawls(tmp_path: Path):
+    responses = iter([
+        candidate_sitemap(("https://example.com/template/scene", "2026-10-20T10:00:00Z")),
+        candidate_sitemap(("https://example.com/template/scene", "2026-11-02T10:00:00Z")),
+    ])
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: next(responses))
+    first = monitor.crawl()
+    monitor.import_template_inventory([dict(
+        site_id=first["site_id"], kind="template", slug="scene",
+        keyword_name="Scene", confidence="direct",
+        urls=["https://example.com/template/scene"],
+    )])
+    monitor.crawl()
+    recent = monitor.get_template_inventory(start=datetime(2026, 11, 1, tzinfo=timezone.utc),
+                                            end=REPORT_NOW, time_basis="latest")
+    assert recent["template_count"] == 1
+    assert recent["groups"][0]["links"][0]["lastmod"] == "2026-11-02T10:00:00Z"
+
+
+def test_inventory_group_time_basis_uses_full_crawl_history(tmp_path: Path):
+    responses = iter([
+        candidate_sitemap(("https://example.com/template/scene", "2026-10-20T10:00:00Z")),
+        candidate_sitemap(("https://example.com/template/scene", "2026-11-02T10:00:00Z")),
+    ])
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: next(responses))
+    first = monitor.crawl()
+    monitor.import_template_inventory([dict(
+        site_id=first["site_id"], kind="template", slug="scene",
+        keyword_name="Scene", confidence="direct",
+        urls=["https://example.com/template/scene"],
+    )])
+    monitor.crawl()
+    start = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    assert monitor.get_template_inventory(start=start, end=REPORT_NOW)["groups"] == []
+    latest = monitor.get_template_inventory(start=start, end=REPORT_NOW, time_basis="latest")
+    assert latest["groups"][0]["earliest_lastmod"] == "2026-10-20T10:00:00Z"
+    assert latest["groups"][0]["latest_lastmod"] == "2026-11-02T10:00:00Z"
+    assert latest["time_basis"] == "latest"
+    older = monitor.get_template_inventory(start=datetime(2026, 10, 19, tzinfo=timezone.utc),
+                                           end=datetime(2026, 10, 21, tzinfo=timezone.utc))
+    assert [group["keyword_name"] for group in older["groups"]] == ["Scene"]
+
+
+def test_inventory_groups_safe_long_tail_aliases_without_losing_source_names(tmp_path: Path):
+    urls = [
+        "https://example.com/template/58th-floor",
+        "https://example.com/template/58th-floor-ai-video",
+        "https://example.com/template/58th-floor-extended-ai-video",
+        "https://example.com/template/hotel-lobby-extended-colors-show",
+    ]
+    payload = candidate_sitemap(*[(url, "2026-11-02T10:00:00Z") for url in urls])
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: payload)
+    crawl = monitor.crawl()
+    names = ["58Th Floor", "58Th Floor Ai Video", "58Th Floor Extended Ai Video",
+             "Hotel Lobby Extended Colors Show"]
+    monitor.import_template_inventory([dict(
+        site_id=crawl["site_id"], kind="template", slug=url.rsplit("/", 1)[-1],
+        keyword_name=name, confidence="direct", urls=[url],
+    ) for url, name in zip(urls, names)])
+    groups = monitor.get_template_inventory(
+        start=datetime(2026, 11, 1, tzinfo=timezone.utc), end=REPORT_NOW)["groups"]
+    assert {group["keyword_name"] for group in groups} == {
+        "58Th Floor", "Hotel Lobby Extended Colors Show"}
+    floor = next(group for group in groups if group["keyword_name"] == "58Th Floor")
+    assert floor["template_count"] == 3
+    assert {link["source_keyword_name"] for link in floor["links"]} == set(names[:3])
+
+
+def test_keyword_canonicalization_preserves_function_and_model_names():
+    known = {name.casefold(): name for name in (
+        "AI Face Swap", "Pixar", "Sketch To Video", "GTA 6", "Gemini 3 Pro",
+        "Hotel Lobby Extended Colors Show")}
+    canonical = SitemapMonitor._canonical_keyword_name
+    assert canonical("AI Face Swap Video Generator", known) == "AI Face Swap Video Generator"
+    assert canonical("Sketch To Video Ai", known) == "Sketch To Video"
+    assert canonical("Gemini 3 Pro", known) == "Gemini 3 Pro"
+    assert canonical("Hotel Lobby Extended Colors Show", known) == "Hotel Lobby Extended Colors Show"
+
+
+def test_internal_prepositions_are_restored_only_when_other_words_match():
+    restore = SitemapMonitor._restore_internal_prepositions
+    assert restore("End Watch", "end-of-watch") == "End of Watch"
+    assert restore("Day Night Transition", "day-to-night-transition") == "Day to Night Transition"
+    assert restore("End Watch", "end-of-watch-ai-video") == "End of Watch"
+    assert restore("Hotel Lobby", "hotel-lobby-most-popular-ai-video") == "Hotel Lobby"
+    assert restore("Watch", "end-of-watch") == "Watch"
+
+
+def test_manual_keyword_merge_persists_and_can_be_removed(tmp_path: Path):
+    urls = ["https://example.com/template/alpha", "https://example.com/template/beta"]
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: candidate_sitemap(
+        *[(url, "2026-11-02T10:00:00Z") for url in urls]))
+    crawl = monitor.crawl()
+    monitor.import_template_inventory([
+        dict(site_id=crawl["site_id"], kind="template", slug=name.lower(),
+             keyword_name=name, confidence="direct", urls=[url])
+        for name, url in zip(["Alpha", "Beta"], urls)
+    ])
+    window = dict(start=datetime(2026, 11, 1, tzinfo=timezone.utc), end=REPORT_NOW)
+    assert {g["keyword_name"] for g in monitor.get_template_inventory(**window)["groups"]} == {"Alpha", "Beta"}
+    saved = monitor.merge_keyword_names("Alpha", ["Beta"])
+    assert saved[0]["source_name"] == "Beta"
+    reopened = SitemapMonitor(monitor.database_path)
+    groups = reopened.get_template_inventory(**window)["groups"]
+    assert len(groups) == 1 and groups[0]["keyword_name"] == "Alpha"
+    assert groups[0]["template_count"] == 2
+    candidates = reopened.get_recent_template_candidates(now=REPORT_NOW)["candidates"]
+    assert {candidate["keyword_name"] for candidate in candidates} == {"Alpha"}
+    assert reopened.delete_keyword_merge("Beta") is True
+    assert {g["keyword_name"] for g in reopened.get_template_inventory(**window)["groups"]} == {"Alpha", "Beta"}
+
+
+def test_manual_keyword_merge_rejects_unknown_names_without_partial_writes(tmp_path: Path):
+    monitor = SitemapMonitor(tmp_path / "monitor.db")
+    with pytest.raises(ValueError):
+        monitor.merge_keyword_names("Known", ["Unknown"])
+    assert monitor.list_keyword_merges() == []
+
+
+def test_manual_keyword_merge_rejects_cycles(tmp_path: Path):
+    urls = [f"https://example.com/template/{name.lower()}" for name in ("Alpha", "Beta", "Gamma")]
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: candidate_sitemap(
+        *[(url, "2026-11-02T10:00:00Z") for url in urls]))
+    crawl = monitor.crawl()
+    monitor.import_template_inventory([dict(site_id=crawl["site_id"], kind="template",
+        slug=name.lower(), keyword_name=name, confidence="direct", urls=[url])
+        for name, url in zip(("Alpha", "Beta", "Gamma"), urls)])
+    monitor.merge_keyword_names("Beta", ["Alpha"])
+    monitor.merge_keyword_names("Gamma", ["Beta"])
+    with pytest.raises(ValueError):
+        monitor.merge_keyword_names("Alpha", ["Gamma"])
+    assert len(monitor.list_keyword_merges()) == 2
+
+
+def test_completed_new_template_analysis_enters_inventory(tmp_path: Path):
+    responses = iter([
+        candidate_sitemap(("https://example.com/", "2026-10-20T10:00:00Z")),
+        candidate_sitemap(("https://example.com/", "2026-10-20T10:00:00Z"),
+                          ("https://example.com/template/new", "2026-11-02T10:00:00Z")),
+    ])
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: next(responses))
+    monitor.crawl()
+    crawl = monitor.crawl()
+    monitor.save_new_url_analyses([dict(site_id=crawl["site_id"], crawl_id=crawl["id"],
+        url="https://example.com/template/new", label="template",
+        keyword_name="New", analysis_note="Checked template page")])
+    recent = monitor.get_template_inventory(start=datetime(2026, 11, 1, tzinfo=timezone.utc), end=REPORT_NOW)
+    assert recent["template_count"] == 1
+    assert recent["groups"][0]["keyword_name"] == "New"
+    assert recent["groups"][0]["links"][0]["url"] == "https://example.com/template/new"
+
+
+def test_inventory_review_confirms_template_and_removes_directory(tmp_path: Path):
+    payload = candidate_sitemap(
+        ("https://example.com/template/scene", "2026-11-02T10:00:00Z"),
+        ("https://example.com/template-index", "2026-11-02T10:00:00Z"),
+    )
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: payload)
+    crawl = monitor.crawl()
+    site_id = crawl["site_id"]
+    monitor.import_template_inventory([
+        dict(site_id=site_id, kind="template", slug="scene", keyword_name="Scene",
+             confidence="review", urls=["https://example.com/template/scene"]),
+        dict(site_id=site_id, kind="root", slug="template-index", keyword_name="Index",
+             confidence="review", urls=["https://example.com/template-index"]),
+    ])
+    monitor.review_template_inventory([
+        dict(site_id=site_id, url="https://example.com/template/scene",
+             label="template", keyword_name="Scene", analysis_note="Checked page"),
+        dict(site_id=site_id, url="https://example.com/template-index",
+             label="ignored", analysis_note="Directory"),
+    ])
+    recent = monitor.get_template_inventory(start=datetime(2026, 11, 1, tzinfo=timezone.utc), end=REPORT_NOW)
+    assert recent["template_count"] == 1
+    assert recent["groups"][0]["links"][0]["confidence"] == "direct"
+    with sqlite3.connect(monitor.database_path) as connection:
+        assert connection.execute("SELECT label FROM url_analysis_tags WHERE normalized_url = ?",
+                                  ("https://example.com/template-index",)).fetchone()[0] == "ignored"
+
+
+def test_second_analysis_reuses_inventory_name_without_trusting_provisional_label(tmp_path: Path):
+    payload = candidate_sitemap(
+        ("https://example.com/template/scene", "2026-11-02T10:00:00Z"),
+    )
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: payload)
+    crawl = monitor.crawl()
+    site_id = crawl["site_id"]
+    monitor.import_template_inventory([dict(
+        site_id=site_id, kind="template", slug="scene",
+        keyword_name="Custom Scene Name", confidence="review",
+        urls=["https://example.com/template/scene"],
+    )])
+    candidate = monitor.get_recent_template_candidates(now=REPORT_NOW)["candidates"][0]
+    assert candidate["keyword_name"] == "Custom Scene Name"
+    assert candidate["inventory_confidence"] == "review"
+    assert candidate["label"] is None
+    monitor.review_template_inventory([dict(
+        site_id=site_id, url="https://example.com/template/scene",
+        label="template", keyword_name="Custom Scene Name", analysis_note="Checked page",
+    )])
+    reused = monitor.get_recent_template_candidates(now=REPORT_NOW)["candidates"][0]
+    assert reused["label"] == "template"
+    assert reused["keyword_name"] == "Custom Scene Name"
+    assert reused["inventory_confidence"] == "direct"
+
+
+def test_second_report_uses_saved_inventory_keyword_by_default(tmp_path: Path):
+    payload = candidate_sitemap(("https://example.com/template/scene", "2026-11-02T10:00:00Z"))
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: payload)
+    crawl = monitor.crawl()
+    monitor.import_template_inventory([dict(
+        site_id=crawl["site_id"], kind="template", slug="scene",
+        keyword_name="Saved Scene", confidence="review",
+        urls=["https://example.com/template/scene"],
+    )])
+    batch = monitor.get_recent_template_candidates(now=REPORT_NOW)
+    candidate = batch["candidates"][0]
+    source = {key: candidate[key] for key in
+              ("site_id", "normalized_url", "crawl_id", "url", "lastmod")}
+    item = dict(position=1, normalized_url=candidate["normalized_url"],
+                duplicate_site_count=1, latest_lastmod=candidate["lastmod"],
+                sources=[source])
+    report = monitor.save_template_report(batch["candidate_batch_id"], "Second analysis", [],
+        [dict(normalized_url=candidate["normalized_url"], label="template")],
+        [item], now=REPORT_NOW)
+    assert report["items"][0]["keyword_name"] == "Saved Scene"
+
+
+def test_reviewed_template_label_is_reused_across_site_language_links(tmp_path: Path):
+    payload = candidate_sitemap(
+        ("https://example.com/template/scene", "2026-11-02T10:00:00Z"),
+        ("https://example.com/fr/template/scene", "2026-11-02T10:00:00Z"),
+    )
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: payload)
+    crawl = monitor.crawl()
+    site_id = crawl["site_id"]
+    monitor.import_template_inventory([dict(
+        site_id=site_id, kind="template", slug="scene", keyword_name="Scene",
+        confidence="review", urls=["https://example.com/template/scene",
+                                   "https://example.com/fr/template/scene"],
+    )])
+    monitor.review_template_inventory([dict(
+        site_id=site_id, url="https://example.com/template/scene",
+        label="template", keyword_name="Scene", analysis_note="Checked shared template",
+    )])
+    candidates = monitor.get_recent_template_candidates(now=REPORT_NOW)["candidates"]
+    assert len(candidates) == 2
+    assert {x["label"] for x in candidates} == {"template"}
+    assert {x["keyword_name"] for x in candidates} == {"Scene"}
+    assert {x["inventory_confidence"] for x in candidates} == {"direct"}
 
 
 @pytest.mark.parametrize("payload", ["not xml", "<urlset></urlset>"])
@@ -1050,3 +1474,56 @@ def test_duplicate_urls_are_persisted_once_per_crawl(tmp_path: Path, use_index: 
     assert result["total_urls"] == 2
     assert result["new_urls"] == 1
     assert [detail["url"] for detail in result["new_url_details"]] == [unique_url]
+
+def test_keyword_group_uses_distinct_sites_and_persists_names(tmp_path):
+    monitor, batch = template_report_fixture(tmp_path, second_site=True)
+    items = [
+        {**template_report_item(batch), "keyword_name": "End of Watch"},
+        {**template_report_item(batch, "newer", position=2), "keyword_name": "End of Watch"},
+    ]
+    report = monitor.save_template_report(batch["candidate_batch_id"], "", [],
+        [template_report_label("shared"), template_report_label("newer")], items, now=REPORT_NOW)
+    assert [item["keyword_name"] for item in report["items"]] == ["End of Watch", "End of Watch"]
+    assert report["keyword_groups"] == [{
+        "keyword_name": "End of Watch", "template_count": 2, "site_count": 2,
+        "latest_lastmod": "2026-11-02T14:00:00Z", "positions": [1, 2],
+    }]
+    assert SitemapMonitor(monitor.database_path).get_template_report(report["id"])["keyword_groups"] == report["keyword_groups"]
+
+
+def test_keyword_names_can_be_applied_to_existing_report_and_reused(tmp_path):
+    monitor, batch = template_report_fixture(tmp_path)
+    report = monitor.save_template_report(batch["candidate_batch_id"], "", [],
+        [template_report_label()], [template_report_item(batch)], now=REPORT_NOW)
+    updated = monitor.set_report_keyword_names(report["id"], [{
+        "normalized_url": "https://example.com/templates/shared", "keyword_name": "End of Watch",
+    }])
+    assert updated["items"][0]["keyword_name"] == "End of Watch"
+    assert updated["keyword_groups"][0]["keyword_name"] == "End of Watch"
+    next_batch = monitor.get_recent_template_candidates(now=REPORT_NOW + timedelta(minutes=1))
+    reused = monitor.save_template_report(next_batch["candidate_batch_id"], "", [], [],
+        [template_report_item(next_batch)], now=REPORT_NOW + timedelta(minutes=1))
+    assert reused["items"][0]["keyword_name"] == "End of Watch"
+
+
+def test_invalid_keyword_name_rolls_back_report(tmp_path):
+    monitor, batch = template_report_fixture(tmp_path)
+    with pytest.raises(ValueError, match="keyword"):
+        monitor.save_template_report(batch["candidate_batch_id"], "", [],
+            [template_report_label()], [{**template_report_item(batch), "keyword_name": "  "}], now=REPORT_NOW)
+    assert_no_template_report_writes(monitor)
+
+
+def test_missing_lastmod_uses_ingestion_time_and_report_saves(tmp_path):
+    url = "https://example.com/template/missing"
+    monitor = SitemapMonitor(tmp_path / "monitor.db", fetch=lambda _: candidate_sitemap((url, "")))
+    crawl = monitor.crawl()
+    monitor.crawl()
+    now = datetime.now(timezone.utc)
+    batch = monitor.get_recent_template_candidates(now=now)
+    candidate = batch["candidates"][0]
+    assert candidate["lastmod"] == crawl["finished_at"]
+    source = {k: candidate[k] for k in ("site_id", "normalized_url", "crawl_id", "url", "lastmod")}
+    item = dict(position=1, normalized_url=url, duplicate_site_count=1, latest_lastmod=crawl["finished_at"], sources=[source], keyword_name="Missing")
+    result = monitor.save_template_report(batch["candidate_batch_id"], "", [], [dict(normalized_url=url, label="template")], [item], now=now)
+    assert result["items"][0]["latest_lastmod"] == crawl["finished_at"]

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>历史模板报告（归档） · 站点地图新增路由监测器</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <p class="eyebrow">SITEMAP WATCH</p>
+      <h1>历史模板报告（归档）</h1>
+      <p class="intro">查看已生成的分析报告及每条模板的来源。</p>
+      <nav class="page-nav" aria-label="页面导航">
+        <a href="/">站点监控</a>
+        <a href="/template-updates">模板更新结果</a>
+        <a href="/template-reports" aria-current="page">历史模板报告（归档）</a>
+      <a href="/keyword-research">关键词趋势分析</a>
+      </nav>
+    </header>
+    <section class="card template-reports" aria-labelledby="template-reports-heading">
+      <div class="section-heading"><div><h2 id="template-reports-heading">模板报告</h2><p class="muted">查看已生成的分析结果。请在 ChatGPT/Codex 中运行模板分析。</p></div><span class="badge">只读报告</span></div>
+      <div class="template-report-grid">
+        <div id="template-report-list" class="template-report-list" aria-label="模板报告历史"><p class="muted">正在加载报告…</p></div>
+        <div class="template-report-detail">
+          <p id="template-report-caption" class="muted" role="status">选择一份报告查看排序结果。</p>
+          <div class="table-wrap"><table class="template-report-table"><thead><tr><th scope="col">排名</th><th scope="col">关键词名称</th><th scope="col">覆盖站点</th><th scope="col">最新 lastmod</th><th scope="col">模板与来源</th></tr></thead><tbody id="template-report-rows"><tr><td colspan="5" class="empty">暂无模板报告。请在 ChatGPT/Codex 中运行模板分析。</td></tr></tbody></table></div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script src="{{ url_for('static', filename='template-reports.js') }}"></script>
+</body>
+</html>

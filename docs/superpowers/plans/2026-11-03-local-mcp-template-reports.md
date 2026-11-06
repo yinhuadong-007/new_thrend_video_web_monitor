@@ -1,5 +1,7 @@
 # 本地 MCP 模板归并报告 Implementation Plan
 
+> 历史设计或实施记录：保留当时方案，不代表现行工作流。当前规则请参阅 [模板分析工作流程](../../template-analysis-workflow.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build a local MCP service that refreshes missing daily sitemap crawls, gives the Agent recent full-sitemap template candidates, and persists Agent-ranked template reports for the Flask UI.

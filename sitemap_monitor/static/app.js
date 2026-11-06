@@ -14,14 +14,6 @@ const filters = document.querySelector('#filters');
 const urlFilter = document.querySelector('#url-filter');
 const groupFilter = document.querySelector('#group-filter');
 const filterSummary = document.querySelector('#filter-summary');
-const templateReportList = document.querySelector('#template-report-list');
-const templateReportRows = document.querySelector('#template-report-rows');
-const templateReportCaption = document.querySelector('#template-report-caption');
-
-let templateReports = [];
-let selectedTemplateReportId = null;
-let templateReportRequestSequence = 0;
-
 let sites = [];
 let siteHistories = new Map();
 let selectedSiteId = null;
@@ -196,79 +188,6 @@ function applyFilters() {
     const safeUrl = /^https?:\/\//i.test(item.url) ? `<a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.url)}</a>` : escapeHtml(item.url);
     return `<tr><td><span class="badge">${escapeHtml(item.path_group)}</span></td><td>${safeUrl}</td><td>${escapeHtml(item.lastmod || '—')}</td><td>${escapeHtml(item.changefreq || '—')}</td><td>${escapeHtml(item.priority || '—')}</td><td><button type="button" class="copy" data-url="${escapeHtml(item.url)}">复制</button></td></tr>`;
   }).join('');
-}
-
-function templateRefreshSummary(report) {
-  const refresh = report.refresh_summary || [];
-  if (!refresh.length) return '未提供刷新记录';
-  const count = status => refresh.filter(site => site.status === status).length;
-  return `已刷新 ${count('refreshed')} · 已跳过 ${count('skipped')} · 失败 ${count('failed')}`;
-}
-
-function renderTemplateReportList() {
-  templateReportList.innerHTML = templateReports.map(report => `<button type="button" class="template-report-item ${report.id === selectedTemplateReportId ? 'active' : ''}" data-report-id="${report.id}" aria-pressed="${report.id === selectedTemplateReportId}">
-    <strong>生成于 ${escapeHtml(displayTime(report.created_at))}</strong>
-    <span>窗口：${escapeHtml(displayTime(report.window_start))} — ${escapeHtml(displayTime(report.window_end))}</span>
-    <span>${escapeHtml(templateRefreshSummary(report))}</span>
-    <span>${escapeHtml(report.item_count)} 个模板</span>
-  </button>`).join('');
-}
-
-async function loadTemplateReports() {
-  try {
-    templateReports = await requestJson('/api/template-reports');
-    if (!templateReports.length) {
-      templateReportList.innerHTML = '<p class="muted">暂无报告。请在 ChatGPT/Codex 中运行模板分析。</p>';
-      templateReportCaption.textContent = '分析完成后，重新打开或刷新本页面查看报告。';
-      return;
-    }
-    renderTemplateReportList();
-    await selectTemplateReport(templateReports[0].id);
-  } catch (error) {
-    templateReportList.textContent = `报告列表加载失败：${error.message}`;
-    templateReportCaption.textContent = '请刷新页面重试。';
-  }
-}
-
-function templateReportUrl(url) {
-  const text = escapeHtml(url);
-  return /^https?:\/\//i.test(url) ? `<a href="${text}" target="_blank" rel="noopener noreferrer">${text}</a>` : text;
-}
-
-function renderTemplateReport(report) {
-  templateReportCaption.textContent = `生成于 ${displayTime(report.created_at)} · 窗口：${displayTime(report.window_start)} — ${displayTime(report.window_end)} · ${report.item_count} 个模板 · ${templateRefreshSummary(report)}${report.summary ? `。${report.summary}` : ''}`;
-  if (!report.items.length) {
-    templateReportRows.innerHTML = '<tr><td colspan="5" class="empty">这份报告没有符合条件的模板。</td></tr>';
-    return;
-  }
-  templateReportRows.innerHTML = report.items.map(item => `<tr>
-    <td>${escapeHtml(item.position)}</td>
-    <td>${templateReportUrl(item.display_url)}<p class="muted template-label">${item.label_reused ? '模板标签已复用' : '模板标签为本次分析'}</p>${item.analysis_note ? `<p class="muted template-note">${escapeHtml(item.analysis_note)}</p>` : ''}</td>
-    <td>${escapeHtml(item.duplicate_site_count)}</td>
-    <td>${escapeHtml(item.latest_lastmod)}</td>
-    <td><details><summary>查看 ${item.sources.length} 个来源网站</summary><ul class="template-sources">${item.sources.map(source => `<li>
-      <strong>${escapeHtml(source.site_name)}</strong><div>${templateReportUrl(source.url)}</div>
-      <div class="muted">lastmod：${escapeHtml(source.lastmod)}</div>
-      <div class="muted">快照抓取于 ${escapeHtml(displayTime(source.captured_at))} · 抓取记录 #${escapeHtml(source.crawl_id)}</div>
-    </li>`).join('')}</ul></details></td>
-  </tr>`).join('');
-}
-
-async function selectTemplateReport(reportId) {
-  const sequence = ++templateReportRequestSequence;
-  selectedTemplateReportId = reportId;
-  renderTemplateReportList();
-  templateReportCaption.textContent = '正在加载模板报告…';
-  templateReportRows.innerHTML = '<tr><td colspan="5" class="empty">正在加载…</td></tr>';
-  try {
-    const report = await requestJson(`/api/template-reports/${reportId}`);
-    if (sequence !== templateReportRequestSequence || reportId !== selectedTemplateReportId) return;
-    renderTemplateReport(report);
-  } catch (error) {
-    if (sequence !== templateReportRequestSequence || reportId !== selectedTemplateReportId) return;
-    templateReportCaption.textContent = `报告加载失败：${error.message}`;
-    templateReportRows.innerHTML = '<tr><td colspan="5" class="empty">请重新选择报告重试。</td></tr>';
-  }
 }
 
 async function crawlSite(siteId) {
@@ -446,8 +365,3 @@ urlFilter.addEventListener('input', applyFilters);
 groupFilter.addEventListener('change', applyFilters);
 document.querySelector('#clear-filters').addEventListener('click', () => { urlFilter.value = ''; groupFilter.value = ''; applyFilters(); });
 loadSites().catch(error => showNotice(error.message, true));
-templateReportList.addEventListener('click', event => {
-  const item = event.target.closest('[data-report-id]');
-  if (item) selectTemplateReport(Number(item.dataset.reportId));
-});
-loadTemplateReports();

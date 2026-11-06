@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>模板更新结果 · 站点地图新增路由监测器</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <p class="eyebrow">SITEMAP WATCH</p>
+      <h1>模板更新结果</h1>
+      <p class="intro">按关键词组的最早出现或最近更新时间查看已入库模板。</p>
+      <nav class="page-nav" aria-label="页面导航">
+        <a href="/">站点监控</a>
+        <a href="/template-updates" aria-current="page">模板更新结果</a>
+        <a href="/template-reports">历史模板报告（归档）</a>
+      <a href="/keyword-research">关键词趋势分析</a>
+      </nav>
+    </header>
+    <section class="card template-reports" aria-labelledby="recent-inventory-heading">
+      <div class="section-heading"><div><h2 id="recent-inventory-heading">模板更新结果</h2><p class="muted">默认按最早出现时间显示最近 72 小时，可切换时间依据并选择起止时间。</p></div><span class="badge">按更新时间筛选</span></div>
+      <div class="filters">
+        <label>开始时间 <input id="inventory-start" type="datetime-local"></label>
+        <label>结束时间 <input id="inventory-end" type="datetime-local"></label>
+        <label>筛选时间依据 <select id="inventory-time-basis"><option value="earliest">最早出现时间</option><option value="latest">最近更新时间</option></select></label>
+        <label>排序方式 <select id="inventory-sort"><option value="default">默认排序</option><option value="priority">手动优先级（1 最高）</option></select></label>
+        <label><input id="inventory-include-popliqo" type="checkbox"> 显示 Popliqo 已有模板</label>
+        <button id="inventory-apply" type="button">应用时间筛选</button>
+        <button id="inventory-reset" type="button">最近三天</button>
+      </div>
+      <details id="keyword-merge-panel" class="keyword-merge-panel">
+        <summary>手动合并已确认的关键词名称</summary>
+        <p class="muted">选择一个统一名称，将其他名称逐行填入。保存后自动更新分组；原名称和链接记录保留。</p>
+        <form id="keyword-merge-form" class="keyword-merge-form">
+          <label>统一名称 <input id="keyword-merge-target" type="text" list="keyword-name-options" required autocomplete="off"></label>
+          <datalist id="keyword-name-options"></datalist>
+          <label>需要合并的名称（每行一个） <textarea id="keyword-merge-sources" rows="4" required placeholder="例如：58Th Floor Ai Video&#10;58Th Floor Extended Ai Video"></textarea></label>
+          <button type="submit">保存合并</button>
+        </form>
+        <p id="keyword-merge-status" class="muted" role="status"></p>
+        <div id="keyword-merge-list" class="keyword-merge-list"></div>
+      </details>
+      <p id="inventory-caption" class="muted" role="status">正在加载结果…</p>
+      <p id="inventory-priority-status" class="muted" role="status"></p>
+      <div class="table-wrap"><table class="template-report-table"><thead><tr><th>关键词名称</th><th>优先级</th><th>模板数</th><th>站点数</th><th>最早出现时间</th><th>最近更新时间</th><th>组内链接</th></tr></thead><tbody id="inventory-rows"><tr><td colspan="7" class="empty">正在加载…</td></tr></tbody></table></div>
+    </section>
+    <dialog id="inventory-link-dialog" class="inventory-link-dialog" aria-labelledby="inventory-link-title">
+      <div class="dialog-heading">
+        <div><p class="eyebrow">TEMPLATE LINKS</p><h2 id="inventory-link-title">模板链接</h2></div>
+        <button id="inventory-link-close" type="button" class="secondary">关闭</button>
+      </div>
+      <p class="muted">本组在当前时间范围内的链接与来源站点。</p>
+      <ul id="inventory-link-list" class="inventory-link-list"></ul>
+    </dialog>
+  </main>
+  <script src="{{ url_for('static', filename='template-updates.js') }}"></script>
+</body>
+</html>

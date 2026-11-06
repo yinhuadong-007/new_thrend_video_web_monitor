@@ -67,13 +67,263 @@ def test_template_report_api_empty_missing_and_read_only(tmp_path):
     assert app.config["MONITOR"].list_crawls() == []
 
 
-def test_index_includes_read_only_template_report_panel_below_monitoring(tmp_path):
-    page = create_app(tmp_path / "monitor.db").test_client().get("/").text
-    assert 'id="template-report-list"' in page
-    assert 'id="template-report-rows"' in page
-    assert page.index('id="template-report-list"') > page.index('id="result-rows"')
-    assert "模板报告" in page
-    assert "ChatGPT/Codex" in page
+def test_template_inventory_api_filters_custom_time_range(tmp_path):
+    sitemap = '''<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url><loc>https://example.com/template/recent</loc><lastmod>2026-11-02T12:00:00Z</lastmod></url>
+      <url><loc>https://example.com/template/old</loc><lastmod>2026-10-20T12:00:00Z</lastmod></url>
+    </urlset>'''
+    app = create_app(tmp_path / "monitor.db", fetch=lambda _: sitemap)
+    monitor = app.config["MONITOR"]
+    crawl = monitor.crawl()
+    monitor.import_template_inventory([
+        dict(site_id=crawl["site_id"], kind="template", slug="recent",
+             keyword_name="Recent", confidence="direct",
+             urls=["https://example.com/template/recent"]),
+        dict(site_id=crawl["site_id"], kind="template", slug="old",
+             keyword_name="Old", confidence="review",
+             urls=["https://example.com/template/old"]),
+    ])
+    client = app.test_client()
+    response = client.get("/api/template-inventory?start=2026-11-01T00:00:00Z&end=2026-11-03T00:00:00Z")
+    assert response.status_code == 200
+    assert [g["keyword_name"] for g in response.json["groups"]] == ["Recent"]
+    assert response.json["link_count"] == 1
+    old = client.get("/api/template-inventory?start=2026-10-19T00:00:00Z&end=2026-10-21T00:00:00Z")
+    assert [g["keyword_name"] for g in old.json["groups"]] == ["Old"]
+    assert client.get("/api/template-inventory?start=bad&end=2026-11-03T00:00:00Z").status_code == 400
+    assert client.get("/api/template-inventory?start=2026-11-01T00:00:00Z").status_code == 400
+    assert client.get("/api/template-inventory?time_basis=invalid").status_code == 400
+    assert 'id="inventory-time-basis"' in client.get("/template-updates").text
+
+
+def test_template_priority_is_manual_persistent_and_can_be_cleared(tmp_path):
+    sitemap = '''<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url><loc>https://example.com/template/scene</loc><lastmod>2026-11-02</lastmod><priority>0.9</priority></url>
+    </urlset>'''
+    database = tmp_path / "monitor.db"
+    app = create_app(database, fetch=lambda _: sitemap)
+    monitor = app.config["MONITOR"]
+    crawl = monitor.crawl()
+    monitor.import_template_inventory([dict(site_id=crawl["site_id"], kind="template",
+        slug="scene", keyword_name="Scene", confidence="direct",
+        urls=["https://example.com/template/scene"])])
+    client = app.test_client()
+    query = "/api/template-inventory?start=2026-11-01T00:00:00Z&end=2026-11-04T00:00:00Z"
+    assert client.get(query).json["groups"][0]["user_priority"] is None
+
+    saved = client.put("/api/template-priorities", json={"keyword_name": "Scene", "priority": 4})
+    assert saved.status_code == 200
+    assert saved.json == {"keyword_name": "Scene", "user_priority": 4}
+    assert create_app(database).test_client().get(query).json["groups"][0]["user_priority"] == 4
+    for value in (0, 10, True, "4", 3.5):
+        assert client.put("/api/template-priorities", json={"keyword_name": "Scene", "priority": value}).status_code == 400
+    assert client.put("/api/template-priorities", json={"keyword_name": "Unknown", "priority": 2}).status_code == 400
+    assert client.get(query).json["groups"][0]["user_priority"] == 4
+
+    cleared = client.put("/api/template-priorities", json={"keyword_name": "Scene", "priority": None})
+    assert cleared.status_code == 200
+    assert cleared.json == {"keyword_name": "Scene", "user_priority": None}
+    assert create_app(database).test_client().get(query).json["groups"][0]["user_priority"] is None
+
+
+def test_template_inventory_api_excludes_popliqo_by_default_and_supports_show_all(tmp_path):
+    target = '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://target.test/template/end-of-watch</loc><lastmod>2026-11-03</lastmod></url></urlset>'
+    reference = '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://popliqo.com/template/end-of-watch-ai</loc></url></urlset>'
+    app = create_app(tmp_path / "monitor.db", fetch=lambda url: reference if "popliqo.com" in url else target)
+    monitor = app.config["MONITOR"]
+    crawl = monitor.crawl()
+    monitor.import_template_inventory([dict(site_id=crawl["site_id"], kind="template", slug="end-of-watch",
+        keyword_name="End of Watch", confidence="direct", urls=["https://target.test/template/end-of-watch"])])
+    monitor.refresh_popliqo_reference()
+    client = app.test_client()
+
+    hidden = client.get("/api/template-inventory?start=2026-11-02T00:00:00Z&end=2026-11-04T00:00:00Z")
+    assert hidden.status_code == 200
+    assert hidden.json["groups"] == []
+    assert hidden.json["excluded_group_count"] == 1
+    shown = client.get("/api/template-inventory?start=2026-11-02T00:00:00Z&end=2026-11-04T00:00:00Z&include_popliqo=1")
+    assert [group["keyword_name"] for group in shown.json["groups"]] == ["End of Watch"]
+    assert client.get("/api/template-inventory?include_popliqo=maybe").status_code == 400
+    assert 'id="inventory-include-popliqo"' in client.get("/template-updates").text
+
+
+def test_web_keyword_merge_can_be_saved_listed_and_undone(tmp_path):
+    sitemap = '''<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url><loc>https://example.com/template/alpha</loc><lastmod>2026-11-02</lastmod></url>
+      <url><loc>https://example.com/template/beta</loc><lastmod>2026-11-02</lastmod></url>
+    </urlset>'''
+    app = create_app(tmp_path / "monitor.db", fetch=lambda _: sitemap)
+    monitor = app.config["MONITOR"]
+    crawl = monitor.crawl()
+    monitor.import_template_inventory([dict(site_id=crawl["site_id"], kind="template",
+        slug=name.lower(), keyword_name=name, confidence="direct",
+        urls=[f"https://example.com/template/{name.lower()}"]) for name in ("Alpha", "Beta")])
+    client = app.test_client()
+    assert {"Alpha", "Beta"} <= set(client.get("/api/keyword-names").json)
+    assert 'id="keyword-merge-form"' in client.get("/template-updates").text
+    saved = client.post("/api/keyword-merges", json={"target_name": "Alpha", "source_names": ["Beta"]})
+    assert saved.status_code == 201
+    assert saved.json[0]["target_name"] == "Alpha"
+    assert len(client.get("/api/keyword-merges").json) == 1
+    assert client.post("/api/keyword-merges", json={"target_name": "Alpha", "source_names": ["Unknown"]}).status_code == 400
+    assert client.delete("/api/keyword-merges", json={"source_name": "Beta"}).status_code == 200
+    assert client.get("/api/keyword-merges").json == []
+
+
+def test_web_merge_accepts_display_name_restored_from_url_preposition(tmp_path):
+    sitemap = '''<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url><loc>https://example.com/template/end-of-watch</loc><lastmod>2026-11-02</lastmod></url>
+      <url><loc>https://example.com/template/end-of-watch-locker-scene-ai</loc><lastmod>2026-11-02</lastmod></url>
+    </urlset>'''
+    app = create_app(tmp_path / "monitor.db", fetch=lambda _: sitemap)
+    monitor = app.config["MONITOR"]
+    crawl = monitor.crawl()
+    monitor.import_template_inventory([
+        dict(site_id=crawl["site_id"], kind="template", slug="end-of-watch",
+             keyword_name="End of Watch", confidence="direct",
+             urls=["https://example.com/template/end-of-watch"]),
+        dict(site_id=crawl["site_id"], kind="template", slug="end-of-watch-locker-scene-ai",
+             keyword_name="End Watch Locker Scene", confidence="direct",
+             urls=["https://example.com/template/end-of-watch-locker-scene-ai"]),
+    ])
+    client = app.test_client()
+    assert "End of Watch Locker Scene" in client.get("/api/keyword-names").json
+    response = client.post("/api/keyword-merges", json={
+        "target_name": "End of Watch", "source_names": ["End of Watch Locker Scene"]})
+    assert response.status_code == 201
+    groups = client.get("/api/template-inventory?start=2026-11-01T00:00:00Z&end=2026-11-04T00:00:00Z").json["groups"]
+    assert [(group["keyword_name"], group["template_count"]) for group in groups] == [("End of Watch", 2)]
+
+
+def test_template_result_pages_have_separate_routes_and_navigation(tmp_path):
+    client = create_app(tmp_path / "monitor.db").test_client()
+    home = client.get("/")
+    updates = client.get("/template-updates")
+    reports = client.get("/template-reports")
+
+    assert home.status_code == updates.status_code == reports.status_code == 200
+    assert 'href="/template-updates"' in home.text
+    assert 'href="/template-reports"' in home.text
+    assert 'id="inventory-rows"' not in home.text
+    assert 'id="template-report-list"' not in home.text
+    assert 'id="inventory-rows"' in updates.text
+    assert 'id="template-report-list"' not in updates.text
+    assert 'template-updates.js' in updates.text
+    assert 'id="template-report-list"' in reports.text
+    assert 'id="inventory-rows"' not in reports.text
+    assert 'template-reports.js' in reports.text
+    assert 'href="/"' in updates.text and 'href="/"' in reports.text
+
+
+def test_template_update_link_button_opens_and_closes_a_dialog(tmp_path):
+    if shutil.which("node") is None:
+        pytest.skip("Node.js is unavailable for the browser interaction test")
+    page = create_app(tmp_path / "monitor.db").test_client().get("/template-updates").text
+    assert 'id="inventory-link-dialog"' in page
+    script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const elements = new Map();
+function element() {
+  return { textContent: '', innerHTML: '', value: '', open: false, listeners: {},
+    addEventListener(name, fn) { this.listeners[name] = fn; },
+    showModal() { this.open = true; }, close() { this.open = false; } };
+}
+const document = { querySelector(selector) {
+  if (!elements.has(selector)) elements.set(selector, element());
+  return elements.get(selector);
+} };
+const result = { window_start: '2026-11-01T00:00:00Z', window_end: '2026-11-03T00:00:00Z',
+  template_count: 1, link_count: 2, missing_time_link_count: 0, groups: [{
+    keyword_name: '<Test Trend>', template_count: 1, site_count: 1,
+    latest_lastmod: '2026-11-02T00:00:00Z', links: [
+      { site_name: 'Site A', url: 'https://site.test/template/a', lastmod: '2026-11-02T00:00:00Z', confidence: 'direct' },
+      { site_name: 'Site A', url: 'https://site.test/template/b', lastmod: '2026-11-02T01:00:00Z', confidence: 'review' }
+    ] }] };
+const context = vm.createContext({ document, Date, Intl, URLSearchParams, console,
+  fetch: async () => ({ ok: true, json: async () => result }) });
+vm.runInContext(fs.readFileSync('sitemap_monitor/static/template-updates.js', 'utf8'), context);
+(async () => {
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert(elements.get('#inventory-rows').innerHTML.includes('查看 2 条链接'));
+  const target = { closest: selector => selector === '[data-group-index]' ? { dataset: { groupIndex: '0' } } : null };
+  elements.get('#inventory-rows').listeners.click({ target });
+  const dialog = elements.get('#inventory-link-dialog');
+  assert(dialog.open);
+  assert.equal(elements.get('#inventory-link-title').textContent, '<Test Trend> · 2 条链接');
+  const html = elements.get('#inventory-link-list').innerHTML;
+  assert(html.includes('Site A') && html.includes('https://site.test/template/a'));
+  assert(html.includes('2026-11-02T01:00:00Z') && html.includes('待核验'));
+  assert(!html.includes('<Test Trend>'));
+  elements.get('#inventory-link-close').listeners.click();
+  assert(!dialog.open);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    project = Path(__file__).resolve().parents[1]
+    result = subprocess.run(["node", "-e", script], cwd=project, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_template_priority_ui_saves_value_and_sorts_only_when_selected(tmp_path):
+    if shutil.which("node") is None:
+        pytest.skip("Node.js is unavailable for the browser interaction test")
+    page = create_app(tmp_path / "monitor.db").test_client().get("/template-updates").text
+    assert 'id="inventory-sort"' in page
+    assert 'id="inventory-priority-status"' in page
+    script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const elements = new Map();
+function element() {
+  return { textContent: '', innerHTML: '', value: '', checked: false, open: false, listeners: {},
+    addEventListener(name, fn) { this.listeners[name] = fn; }, close() {} };
+}
+const document = { querySelector(selector) {
+  if (!elements.has(selector)) elements.set(selector, element());
+  return elements.get(selector);
+} };
+const groups = [
+  { keyword_name: 'Many', site_count: 2, template_count: 2, earliest_lastmod: '2026-11-02', latest_lastmod: '2026-11-02', user_priority: null, links: [] },
+  { keyword_name: 'Top', site_count: 1, template_count: 1, earliest_lastmod: '2026-11-02', latest_lastmod: '2026-11-02', user_priority: null, links: [] },
+];
+const writes = [];
+const fetch = async (url, options) => {
+  if (url.startsWith('/api/template-inventory')) return { ok: true, json: async () => ({
+    window_start: '2026-11-01T00:00:00Z', window_end: '2026-11-04T00:00:00Z',
+    time_basis: 'earliest', template_count: 3, link_count: 0, missing_time_link_count: 0,
+    groups: groups.map(group => ({ ...group })) }) };
+  if (url === '/api/template-priorities') {
+    const body = JSON.parse(options.body);
+    writes.push(body);
+    groups.find(group => group.keyword_name === body.keyword_name).user_priority = body.priority;
+    return { ok: true, json: async () => ({ keyword_name: body.keyword_name, user_priority: body.priority }) };
+  }
+  return { ok: true, json: async () => [] };
+};
+vm.runInContext(fs.readFileSync('sitemap_monitor/static/template-updates.js', 'utf8'),
+  vm.createContext({ document, Date, Intl, URLSearchParams, console, fetch }));
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+(async () => {
+  await tick();
+  const rows = elements.get('#inventory-rows');
+  assert(rows.innerHTML.indexOf('Many') < rows.innerHTML.indexOf('Top'));
+  assert(rows.innerHTML.includes('data-priority-index="1"'));
+  const select = { value: '1', disabled: false, dataset: { priorityIndex: '1' },
+    closest(selector) { return selector === '[data-priority-index]' ? this : null; } };
+  await rows.listeners.change({ target: select });
+  assert.deepEqual(writes, [{ keyword_name: 'Top', priority: 1 }]);
+  assert(rows.innerHTML.indexOf('Many') < rows.innerHTML.indexOf('Top'));
+  elements.get('#inventory-sort').value = 'priority';
+  await elements.get('#inventory-sort').listeners.change();
+  assert(rows.innerHTML.indexOf('Top') < rows.innerHTML.indexOf('Many'));
+  assert(elements.get('#inventory-priority-status').textContent.includes('Top'));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    project = Path(__file__).resolve().parents[1]
+    result = subprocess.run(["node", "-e", script], cwd=project, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 def test_template_report_browser_loads_newest_and_latest_selection_wins_independently():
@@ -99,7 +349,9 @@ const requests = [];
 const summary = id => ({ id, created_at: '2026-11-03T00:00:00Z',
   window_start: '2026-10-31T00:00:00Z', window_end: '2026-11-03T00:00:00Z',
   summary: `Report ${id}`, item_count: 1, refresh_summary: [{ site_id: 1, status: 'skipped' }] });
-const report = id => ({ ...summary(id), items: [{ position: 1, display_url: `https://site.test/template/${id}`,
+const report = id => ({ ...summary(id), keyword_groups: [{ keyword_name: 'End of Watch',
+  template_count: 1, site_count: 1, latest_lastmod: '2026-11-02T12:00:00Z', positions: [1] }],
+  items: [{ position: 1, keyword_name: 'End of Watch', display_url: `https://site.test/template/${id}`,
   normalized_url: `https://site.test/template/${id}`, duplicate_site_count: 2,
   latest_lastmod: '2026-11-02T12:00:00Z', label_reused: true, analysis_note: '<script>unsafe</script>',
   sources: [{ site_id: 1, site_name: '<Site>', url: 'javascript:alert(1)',
@@ -113,7 +365,7 @@ const context = vm.createContext({ document, window: { confirm: () => true },
     return new Promise(resolve => pending.set(url, (payload, ok = true) => resolve({ ok, status: 500, json: async () => payload })));
   }
 });
-vm.runInContext(fs.readFileSync('sitemap_monitor/static/app.js', 'utf8'), context);
+vm.runInContext(fs.readFileSync('sitemap_monitor/static/template-reports.js', 'utf8'), context);
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const select = id => elements.get('#template-report-list').listeners.click({
   target: { closest: () => ({ dataset: { reportId: String(id) } }) }
@@ -126,13 +378,6 @@ const select = id => elements.get('#template-report-list').listeners.click({
   assert(elements.get('#template-report-rows').innerHTML.includes('https://site.test/template/3'));
   assert(elements.get('#template-report-list').innerHTML.includes('已跳过'));
   assert(elements.get('#template-report-list').innerHTML.includes('1 个模板'));
-  vm.runInContext(`selectedSiteId = 41; selectedCrawlId = 42; detailRequestSequence = 9;
-    historyRequestSequence = 10; currentDetails = [{ url: 'https://keep.test', path_group: 'keep' }];
-    crawlingSiteId = 44; crawlingAll = true; editingSiteId = 45;`, context);
-  elements.get('#url-filter').value = 'keep';
-  elements.get('#group-filter').value = 'keep';
-  elements.get('#export-link').href = '/keep.csv';
-  const before = vm.runInContext('JSON.stringify([selectedSiteId, selectedCrawlId, detailRequestSequence, historyRequestSequence, currentDetails, crawlingSiteId, crawlingAll, editingSiteId])', context);
   select(1);
   select(2);
   pending.get('/api/template-reports/2')(report(2));
@@ -140,16 +385,13 @@ const select = id => elements.get('#template-report-list').listeners.click({
   pending.get('/api/template-reports/1')(report(1));
   await tick();
   const html = elements.get('#template-report-rows').innerHTML;
+  assert(html.includes('End of Watch') && html.includes('1 个站点'));
   assert(html.includes('https://site.test/template/2'));
   assert(!html.includes('https://site.test/template/1'));
   assert(html.includes('<details>') && html.includes('2026-11-02T12:00:00Z'));
   assert(html.includes('&lt;Site&gt;') && html.includes('&lt;script&gt;'));
   assert(!html.includes('href="javascript:'));
   assert(html.includes('2') && html.includes('已复用'));
-  assert.equal(before, vm.runInContext('JSON.stringify([selectedSiteId, selectedCrawlId, detailRequestSequence, historyRequestSequence, currentDetails, crawlingSiteId, crawlingAll, editingSiteId])', context));
-  assert.equal(elements.get('#url-filter').value, 'keep');
-  assert.equal(elements.get('#group-filter').value, 'keep');
-  assert.equal(elements.get('#export-link').href, '/keep.csv');
   select(1);
   select(2);
   pending.get('/api/template-reports/2')(report(2));
@@ -545,3 +787,23 @@ def test_app_can_start_with_empty_sites_and_no_saved_legacy_identity(tmp_path):
 
     assert client.get("/api/sites").json == []
     assert client.post("/api/crawls").status_code == 201
+
+
+def test_inventory_page_uses_import_date_when_lastmod_and_first_seen_are_missing(tmp_path):
+    import sqlite3
+    url = "https://example.com/template/fallback"
+    xml = f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>{url}</loc></url></urlset>'
+    app = create_app(tmp_path / "monitor.db", fetch=lambda _: xml)
+    monitor = app.config["MONITOR"]
+    crawl = monitor.crawl()
+    monitor.import_template_inventory([dict(site_id=crawl["site_id"], kind="template", slug="fallback", keyword_name="Fallback", confidence="direct", urls=[url])])
+    with sqlite3.connect(monitor.database_path) as db:
+        db.execute("UPDATE seen_urls SET first_appeared_at = NULL WHERE url = ?", (url,))
+        db.execute("UPDATE template_inventory_links SET imported_at = ? WHERE url = ?", ("2026-11-03T10:00:00+00:00", url))
+    result = app.test_client().get("/api/template-inventory?start=2026-11-03T00:00:00Z&end=2026-11-04T00:00:00Z&include_popliqo=1").json
+    link = result["groups"][0]["links"][0]
+    assert link["earliest_lastmod"] == "2026-11-03T10:00:00+00:00"
+    assert link["time_is_inventory_fallback"] is True
+    research = monitor.get_template_inventory(start=datetime(2026,11,3,tzinfo=timezone.utc), end=datetime(2026,11,4,tzinfo=timezone.utc), include_popliqo=True)
+    assert research["groups"] == []
+    assert "Fallback" in research["unknown_first_time_keywords"]

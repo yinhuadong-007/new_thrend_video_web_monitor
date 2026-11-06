@@ -3,13 +3,15 @@ from __future__ import annotations
 import csv
 import io
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
 
-from flask import Flask, Response, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 
 from .service import SitemapMonitor
+from . import keyword_research, social_research, social_queue
 
 
 def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[str], str] | None = None) -> Flask:
@@ -39,6 +41,53 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
     @app.get("/")
     def index():
         return render_template("index.html")
+
+    @app.get("/template-updates")
+    def template_updates_page():
+        return render_template("template_updates.html")
+
+    @app.get("/template-reports")
+    def template_reports_page():
+        return render_template("template_reports.html")
+
+    @app.get("/keyword-research")
+    def keyword_research_page():
+        return render_template("keyword_research.html")
+
+    @app.get("/api/keyword-research")
+    def keyword_research_list():
+        recent = request.args.get("recent_days")
+        if recent is not None and recent != "3":
+            return jsonify({"error": "recent_days must be 3."}), 400
+        results = keyword_research.list_results(monitor.database_path, recent_days=3 if recent else None)
+        monitor.mark_popliqo_keywords(results)
+        for item in results:
+            item['social'] = social_research.get_results(monitor.database_path, item['id'])
+        return jsonify(results)
+
+    @app.get('/api/social-jobs')
+    def social_jobs():
+        return jsonify(social_queue.list_jobs(monitor.database_path))
+
+    @app.get('/social-screenshots/<path:filename>')
+    def social_screenshot(filename):
+        return send_from_directory(Path(monitor.database_path).resolve().parent / 'social-screenshots', filename)
+
+    @app.post("/api/keyword-research")
+    def keyword_research_save():
+        try:
+            item_id = keyword_research.save_result(monitor.database_path, request.get_json(silent=True))
+            return jsonify({"id": item_id}), 201
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except FileExistsError as exc:
+            return jsonify({"error": str(exc)}), 409
+
+    @app.delete("/api/keyword-research/<int:item_id>")
+    def keyword_research_remove(item_id):
+        if not keyword_research.unarchive(monitor.database_path, item_id):
+            return jsonify({"error": "Record not found or already removed."}), 404
+        return jsonify({"success": True})
 
     def error(message: str, status: int):
         return jsonify({"error": message}), status
@@ -81,6 +130,67 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
     @app.get("/api/template-reports")
     def list_template_reports():
         return jsonify(monitor.list_template_reports())
+
+    @app.get("/api/template-inventory")
+    def get_template_inventory():
+        start_text, end_text = request.args.get("start"), request.args.get("end")
+        time_basis = request.args.get("time_basis", "earliest")
+        if time_basis not in {"earliest", "latest"}:
+            return error("time_basis must be earliest or latest.", 400)
+        include_popliqo_text = request.args.get("include_popliqo", "0")
+        if include_popliqo_text not in {"0", "1"}:
+            return error("include_popliqo must be 0 or 1.", 400)
+        if bool(start_text) != bool(end_text):
+            return error("Provide both start and end times.", 400)
+        try:
+            start = datetime.fromisoformat(start_text.replace("Z", "+00:00")) if start_text else None
+            end = datetime.fromisoformat(end_text.replace("Z", "+00:00")) if end_text else None
+            return jsonify(monitor.get_template_inventory(start=start, end=end,
+                include_popliqo=include_popliqo_text == "1", time_basis=time_basis, inventory_date_fallback=True))
+        except ValueError as exc:
+            return error(str(exc), 400)
+
+    @app.get("/api/keyword-names")
+    def list_keyword_names():
+        return jsonify(monitor.list_keyword_names())
+
+    @app.put("/api/template-priorities")
+    def set_template_priority():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or "priority" not in payload:
+            return error("A JSON object with priority is required.", 400)
+        try:
+            return jsonify(monitor.set_template_priority(payload.get("keyword_name"), payload["priority"]))
+        except ValueError as exc:
+            return error(str(exc), 400)
+
+    @app.get("/api/keyword-merges")
+    def list_keyword_merges():
+        return jsonify(monitor.list_keyword_merges())
+
+    @app.post("/api/keyword-merges")
+    def merge_keyword_names():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return error("A JSON object is required.", 400)
+        try:
+            result = monitor.merge_keyword_names(payload.get("target_name"), payload.get("source_names"))
+            return jsonify(result), 201
+        except ValueError as exc:
+            return error(str(exc), 400)
+
+    @app.delete("/api/keyword-merges")
+    def delete_keyword_merge():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return error("A JSON object is required.", 400)
+        try:
+            deleted = monitor.delete_keyword_merge(payload.get("source_name"))
+        except ValueError as exc:
+            return error(str(exc), 400)
+        if not deleted:
+            return error("Keyword merge not found.", 404)
+        return jsonify({"deleted": True})
 
     @app.get("/api/template-reports/<int:report_id>")
     def get_template_report(report_id: int):
