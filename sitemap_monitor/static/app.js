@@ -24,6 +24,8 @@ let crawlingSiteId = null;
 let crawlingAll = false;
 let draggingSiteId = null;
 let reorderingSites = false;
+let capturingTrafficId = null;
+let trafficImageVersion = Date.now();
 let detailRequestSequence = 0;
 let historyRequestSequence = 0;
 
@@ -84,6 +86,10 @@ function renderSiteCards(items) {
       <div class="site-card-top"><div class="site-title"><button type="button" class="drag-handle" data-drag-handle aria-label="拖动排序 ${escapeHtml(site.name)}" title="拖动排序">⠿</button><h3>${escapeHtml(site.name)}</h3></div><span class="site-status">${site.enabled ? status : '已停用'}</span></div>
       <p class="site-url" title="${escapeHtml(site.sitemap_url)}">${escapeHtml(site.sitemap_url)}</p>
       <p class="site-counts">${counts}</p>${error}
+      <div class="traffic-image-area">
+        ${site.has_traffic_image ? `<button type="button" class="traffic-thumbnail" data-action="preview-traffic" aria-label="查看 ${escapeHtml(site.name)} 流量大图"><img src="/api/sites/${site.id}/traffic-image?v=${trafficImageVersion}" alt="${escapeHtml(site.name)} 流量趋势缩略图"></button>` : '<div class="traffic-placeholder">暂无流量图</div>'}
+        <div class="traffic-image-actions"><button type="button" class="secondary" data-action="upload-traffic">上传图片</button><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-upload-traffic hidden><button type="button" class="secondary" data-action="capture-traffic" ${capturingTrafficId !== null ? 'disabled' : ''}>${capturingTrafficId === site.id ? '获取中…' : '一键获取'}</button></div>
+      </div>
       <div class="site-actions">
         <button type="button" class="secondary" data-action="select">查看</button>
         <button type="button" data-action="crawl" ${!site.enabled || busy ? 'disabled' : ''}>${busy ? '抓取中…' : '抓取'}</button>
@@ -293,6 +299,32 @@ siteCards.addEventListener('click', async event => {
   const site = sites.find(item => item.id === siteId);
   if (!site) return;
   try {
+    if (action.dataset.action === 'upload-traffic') card.querySelector('[data-upload-traffic]').click();
+    if (action.dataset.action === 'preview-traffic') {
+      const dialog = document.createElement('dialog');
+      dialog.className = 'traffic-dialog';
+      dialog.innerHTML = `<div class="traffic-dialog-head"><strong>${escapeHtml(site.name)} · 流量趋势</strong><button type="button" aria-label="关闭">关闭</button></div><img src="/api/sites/${siteId}/traffic-image?v=${trafficImageVersion}" alt="${escapeHtml(site.name)} 流量趋势大图">`;
+      document.body.appendChild(dialog);
+      dialog.querySelector('button').addEventListener('click', () => dialog.close());
+      dialog.addEventListener('click', e => { if (e.target === dialog) dialog.close(); });
+      dialog.addEventListener('close', () => dialog.remove());
+      dialog.showModal();
+    }
+    if (action.dataset.action === 'capture-traffic') {
+      if (capturingTrafficId !== null) return;
+      capturingTrafficId = siteId;
+      renderSiteCards(sites);
+      showNotice('正在打开 traffic.cv 查询并截取流量图，请稍候。');
+      try {
+        await requestJson(`/api/sites/${siteId}/traffic-image/capture`, { method: 'POST' });
+        site.has_traffic_image = true;
+        trafficImageVersion = Date.now();
+        showNotice('流量图已获取。');
+      } finally {
+        capturingTrafficId = null;
+        renderSiteCards(sites);
+      }
+    }
     if (action.dataset.action === 'select') await selectSite(siteId);
     if (action.dataset.action === 'crawl') await crawlSite(siteId);
     if (action.dataset.action === 'edit') {
@@ -322,6 +354,21 @@ siteCards.addEventListener('click', async event => {
       showNotice('网站及其抓取历史已删除。');
     }
   } catch (error) { showNotice(error.message, true); }
+});
+siteCards.addEventListener('change', async event => {
+  const input = event.target.closest('[data-upload-traffic]');
+  if (!input || !input.files.length) return;
+  const siteId = Number(input.closest('[data-site-id]').dataset.siteId);
+  const data = new FormData();
+  data.append('image', input.files[0]);
+  try {
+    await requestJson(`/api/sites/${siteId}/traffic-image`, { method: 'POST', body: data });
+    const site = sites.find(item => item.id === siteId);
+    if (site) site.has_traffic_image = true;
+    trafficImageVersion = Date.now();
+    renderSiteCards(sites);
+    showNotice('图片已上传。');
+  } catch (error) { showNotice(error.message, true); input.value = ''; }
 });
 siteCards.addEventListener('dragstart', event => {
   const card = event.target.closest('[data-site-id]');

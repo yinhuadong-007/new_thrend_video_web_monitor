@@ -11,13 +11,14 @@ from urllib.parse import urlsplit
 from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 
 from .service import SitemapMonitor
-from . import keyword_research, social_research, social_queue, capture_jobs, shared_filters
+from . import keyword_research, social_research, social_queue, capture_jobs, shared_filters, traffic_image
 
 
 def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[str], str] | None = None) -> Flask:
     app = Flask(__name__)
     monitor = SitemapMonitor(database_path, fetch=fetch)
     app.config["MONITOR"] = monitor
+    traffic_image.initialize(monitor.database_path)
 
     # Keep the legacy route bound to the seeded site's ID, even if its name changes.
     with sqlite3.connect(monitor.database_path) as connection:
@@ -211,9 +212,46 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
             return None, "Enabled must be a boolean."
         return {"name": name.strip(), "sitemap_url": sitemap_url, "enabled": enabled}, None
 
+    @app.route("/api/sites/<int:site_id>/traffic-image", methods=["GET", "POST"])
+    def site_traffic_image(site_id):
+        if site_for_id(site_id) is None:
+            return error("站点不存在。", 404)
+        if request.method == "GET":
+            image = traffic_image.get(monitor.database_path, site_id)
+            if image is None:
+                return error("尚无图片。", 404)
+            return Response(image, mimetype="image/png", headers={"Cache-Control": "no-store"})
+        upload = request.files.get("image")
+        if upload is None:
+            return error("请选择图片。", 400)
+        try:
+            traffic_image.save(monitor.database_path, site_id, upload.stream.read(traffic_image.MAX_BYTES + 1))
+            return jsonify({"success": True})
+        except ValueError as exc:
+            return error(str(exc), 400)
+
+    @app.post("/api/sites/<int:site_id>/traffic-image/capture")
+    def capture_site_traffic_image(site_id):
+        site = site_for_id(site_id)
+        if site is None:
+            return error("站点不存在。", 404)
+        try:
+            domain = urlsplit(site["sitemap_url"]).hostname
+            image = traffic_image.capture_chart(domain)
+            current = site_for_id(site_id)
+            if current is None or urlsplit(current["sitemap_url"]).hostname != domain:
+                return error("站点已变更，请重新获取流量图。", 409)
+            traffic_image.save(monitor.database_path, site_id, image)
+            return jsonify({"success": True})
+        except (ValueError, OSError) as exc:
+            return error(str(exc), 502)
+
     @app.get("/api/sites")
     def list_sites():
-        return jsonify(monitor.list_sites())
+        sites = monitor.list_sites()
+        for site in sites:
+            site["has_traffic_image"] = traffic_image.get(monitor.database_path, site["id"]) is not None
+        return jsonify(sites)
 
     @app.get("/api/template-reports")
     def list_template_reports():
@@ -329,6 +367,7 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
     def delete_site(site_id: int):
         if not monitor.delete_site(site_id):
             return error("Site not found.", 404)
+        traffic_image.delete(monitor.database_path, site_id)
         return "", 204
 
     @app.post("/api/sites/<int:site_id>/crawls")

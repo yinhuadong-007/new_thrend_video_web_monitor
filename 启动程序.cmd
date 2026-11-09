@@ -3,7 +3,7 @@ setlocal
 title Genematic Sitemap Monitor
 cd /d "%~dp0"
 
-py -c "import flask" >nul 2>&1
+py -c "import flask, PIL" >nul 2>&1
 if errorlevel 1 (
   echo Installing required packages...
   py -m pip install -r requirements.txt
