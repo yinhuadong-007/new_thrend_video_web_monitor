@@ -110,12 +110,14 @@ function updateCrawlButtons() {
   button.textContent = crawlingSiteId === selectedSiteId ? '正在抓取…' : '抓取当前网站';
   crawlAllButton.disabled = crawlingAll || crawlingSiteId !== null || !sites.some(site => site.enabled);
   crawlAllButton.textContent = crawlingAll ? '正在抓取全部…' : '抓取全部启用网站';
-  captureAllTrafficButton.disabled = capturingAllTraffic || capturingTrafficId !== null || !sites.length;
-  captureAllTrafficButton.textContent = capturingAllTraffic ? '正在获取截图…' : '获取全部流量截图';
+  if (captureAllTrafficButton) {
+    captureAllTrafficButton.disabled = capturingAllTraffic || capturingTrafficId !== null || !sites.length;
+    captureAllTrafficButton.textContent = capturingAllTraffic ? '正在获取截图…' : '获取全部流量截图';
+  }
   renderSiteCards(sites);
 }
 
-captureAllTrafficButton.addEventListener('click', async () => {
+captureAllTrafficButton?.addEventListener('click', async () => {
   if (capturingAllTraffic || capturingTrafficId !== null || !sites.length) return;
   capturingAllTraffic = true;
   const total = sites.length;
