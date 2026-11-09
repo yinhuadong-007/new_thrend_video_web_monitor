@@ -84,7 +84,7 @@ function renderSiteCards(items) {
     const busy = crawlingAll || crawlingSiteId === site.id;
     return `<article class="site-card ${site.id === selectedSiteId ? 'selected' : ''} ${site.enabled ? '' : 'disabled'}" data-site-id="${site.id}" draggable="${!busy && !reorderingSites}">
       <div class="site-card-top"><div class="site-title"><button type="button" class="drag-handle" data-drag-handle aria-label="拖动排序 ${escapeHtml(site.name)}" title="拖动排序">⠿</button><h3>${escapeHtml(site.name)}</h3></div><span class="site-status">${site.enabled ? status : '已停用'}</span></div>
-      <p class="site-url" title="${escapeHtml(site.sitemap_url)}">${escapeHtml(site.sitemap_url)}</p>
+      <div class="site-url-row"><p class="site-url" title="${escapeHtml(site.sitemap_url)}">${escapeHtml(site.sitemap_url)}</p><button type="button" class="copy-domain" data-action="copy-domain" aria-label="复制 ${escapeHtml(site.name)} 的域名" title="复制域名"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="11" height="12" rx="2"></rect><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2"></path></svg></button></div>
       <p class="site-counts">${counts}</p>${error}
       <div class="traffic-image-area">
         ${site.has_traffic_image ? `<button type="button" class="traffic-thumbnail" data-action="preview-traffic" aria-label="查看 ${escapeHtml(site.name)} 流量大图"><img src="/api/sites/${site.id}/traffic-image?v=${trafficImageVersion}" alt="${escapeHtml(site.name)} 流量趋势缩略图"></button>` : '<div class="traffic-placeholder">暂无流量图</div>'}
@@ -299,6 +299,12 @@ siteCards.addEventListener('click', async event => {
   const site = sites.find(item => item.id === siteId);
   if (!site) return;
   try {
+    if (action.dataset.action === 'copy-domain') {
+      if (!navigator.clipboard?.writeText) throw new Error('当前浏览器无法复制，请手动复制域名。');
+      const domain = new URL(site.sitemap_url).hostname;
+      await navigator.clipboard.writeText(domain);
+      showNotice(`已复制域名：${domain}`);
+    }
     if (action.dataset.action === 'upload-traffic') card.querySelector('[data-upload-traffic]').click();
     if (action.dataset.action === 'preview-traffic') {
       const dialog = document.createElement('dialog');

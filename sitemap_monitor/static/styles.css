@@ -32,7 +32,10 @@
 .site-card h3 { margin:0; font-size:1.05rem; overflow-wrap:anywhere; }
 .drag-handle { flex:none; padding:1px 5px; min-height:28px; border-radius:6px; background:#2a354a; color:var(--muted); cursor:grab; font-size:1.1rem; line-height:1; }
 .site-status { flex:none; color:var(--accent); font-size:.76rem; font-weight:700; }
-.site-url { color:var(--muted); font-size:.82rem; overflow-wrap:anywhere; margin:10px 0; }
+.site-url-row { display:flex; align-items:center; gap:8px; margin:10px 0; }
+.site-url { min-width:0; color:var(--muted); font-size:.82rem; overflow-wrap:anywhere; margin:0; }
+.copy-domain { display:inline-flex; flex:none; align-items:center; justify-content:center; padding:6px; border-radius:6px; background:#2a354a; color:var(--muted); }
+.copy-domain:hover { color:var(--accent); }
 .site-counts { font-size:.88rem; font-weight:700; margin:8px 0 14px; }
 .site-error { color:#ffbaba; overflow-wrap:anywhere; font-size:.82rem; }
 .site-actions { display:flex; flex-wrap:wrap; gap:7px; }
