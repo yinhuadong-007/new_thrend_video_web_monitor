@@ -1,6 +1,25 @@
 from sitemap_monitor.web import create_app
 
 
+def test_complete_opportunity_analysis_preserves_social_scores_and_rejects_overwrite(tmp_path):
+    import pytest
+    from sitemap_monitor import keyword_research, social_research
+    db = tmp_path / 'monitor.db'
+    item_id = keyword_research.create_social_pending(db, 'Fish Cutting Meme')
+    social_research.record_capture(db, item_id, 'tiktok', 'fish', 'a.png', 'captured')
+    social_research.save_platform_score(db, item_id, 'tiktok', {'sample_count': 10, 'matching_count': 5, 'note': 'same scene'})
+    scores = {'demand': 20, 'appeal': 15, 'feasibility': None, 'competition': 8, 'timing': 10}
+    keyword_research.complete_opportunity_analysis(db, item_id, scores, '依据及待核实内容', ['https://example.com/'])
+    item = keyword_research.list_results(db)[0]
+    assert item['scores'] == scores and item['opportunity_status'] == 'partial'
+    assert social_research.get_results(db, item_id)['platforms']['tiktok']['score'] == 50
+    with pytest.raises(ValueError):
+        keyword_research.complete_opportunity_analysis(db, item_id, scores, 'overwrite', ['https://example.com/'])
+    scores['feasibility'] = 12
+    keyword_research.complete_opportunity_analysis(db, item_id, scores, '更新依据', ['https://example.com/'])
+    assert keyword_research.list_results(db)[0]['opportunity_status'] == 'complete'
+
+
 def test_research_marks_popliqo_matches_without_removing_records(tmp_path):
     sitemap = '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://popliqo.com/template/flamingo-float-ai-video</loc></url></urlset>'
     app = create_app(tmp_path / 'monitor.db', fetch=lambda _: sitemap)
@@ -34,6 +53,15 @@ def test_scored_keyword_archive_round_trip(tmp_path):
 def test_scored_keyword_validation(tmp_path):
     client = create_app(tmp_path / 'monitor.db').test_client()
     assert client.post('/api/keyword-research', json={'keyword_name':'a','score':101}).status_code == 400
+
+def test_opportunity_endpoint_updates_existing_pending_item(tmp_path):
+    from sitemap_monitor.keyword_research import create_social_pending
+    db = tmp_path / 'monitor.db'
+    item_id = create_social_pending(db, 'Example')
+    client = create_app(db).test_client()
+    payload = {'scores': {'demand': 20, 'appeal': None, 'feasibility': None, 'competition': None, 'timing': None}, 'analysis': 'Evidence', 'sources': ['https://example.com/']}
+    assert client.put(f'/api/keyword-research/{item_id}/opportunity', json=payload).status_code == 200
+    assert client.get('/api/keyword-research').json[0]['opportunity_status'] == 'partial'
 
 
 def test_recent_display_uses_archive_time_and_preserves_dedup(tmp_path):

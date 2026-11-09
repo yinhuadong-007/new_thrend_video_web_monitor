@@ -160,6 +160,17 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
         except FileExistsError as exc:
             return jsonify({"error": str(exc)}), 409
 
+    @app.put('/api/keyword-research/<int:item_id>/opportunity')
+    def keyword_opportunity_update(item_id):
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({'error': 'A JSON object is required.'}), 400
+        try:
+            keyword_research.complete_opportunity_analysis(monitor.database_path, item_id, data.get('scores'), data.get('analysis'), data.get('sources'))
+            return jsonify({'id': item_id})
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+
     @app.delete("/api/keyword-research/<int:item_id>")
     def keyword_research_remove(item_id):
         if not keyword_research.unarchive(monitor.database_path, item_id):

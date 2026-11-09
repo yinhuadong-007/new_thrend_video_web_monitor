@@ -30,11 +30,11 @@ def test_server_registers_keyword_label_tool(tmp_path):
         "save_new_url_analyses", "review_template_inventory",
         "get_pending_popliqo_analyses", "save_popliqo_analyses",
         "list_scored_keyword_research", "save_scored_keyword_research", "get_keyword_first_appearance_groups",
-        "create_keyword_social_research", "save_keyword_social_scores", "save_keyword_social_platform_score",
+        "create_keyword_social_research", "complete_keyword_opportunity_analysis", "save_keyword_social_scores", "save_keyword_social_platform_score",
         "start_social_research_job", "list_social_research_jobs", "claim_social_research_item", "start_capture_job", "get_capture_batch_for_analysis", "get_capture_batch_image", "requeue_social_review_items",
         "renew_social_research_item", "finish_social_research_item", "retry_social_research_items", "save_claimed_social_platform_score",
     }
-    assert len(tools) == 28
+    assert len(tools) == 29
     schemas = {tool.name: tool.inputSchema for tool in tools}
     assert schemas["refresh_sites_if_needed"]["properties"] == {}
     assert schemas["list_template_reports"]["properties"] == {}

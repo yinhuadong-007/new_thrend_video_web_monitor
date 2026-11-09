@@ -37,6 +37,11 @@ def create_mcp_server(database_path: Path | str = "data/monitor.db") -> FastMCP:
         return {'id': keyword_research.create_social_pending(monitor.database_path, keyword_name)}
 
     @server.tool()
+    def complete_keyword_opportunity_analysis(research_id: StrictInt, scores: dict, analysis: str, sources: list[str]) -> dict:
+        """Fill an active pending opportunity analysis without changing social scores. Use null for dimensions lacking evidence; preserve existing analyses."""
+        return {'id': keyword_research.complete_opportunity_analysis(monitor.database_path, research_id, scores, analysis, sources)}
+
+    @server.tool()
     def save_keyword_social_scores(research_id: StrictInt, scores: dict) -> dict:
         """Save agent-verified screenshot evidence for both platforms. Count up to the first 10 identifiable covers in page order, scoring matching_count out of 10. An explicit No results page is 0/10. Only save after verifying the screenshot; loading, login, and error pages are not zero-result pages."""
         return social_research.save_scores(monitor.database_path, research_id, scores)

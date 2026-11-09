@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 LIMITS = {'demand': 30, 'appeal': 20, 'feasibility': 20, 'competition': 15, 'timing': 15}
+PENDING_ANALYSIS = '新版社交平台截图评分待验证'
 
 def key_for(name):
     return ' '.join(unicodedata.normalize('NFKC', name).casefold().split())
@@ -32,6 +33,8 @@ def list_results(path, *, recent_days=None):
         item['active'] = bool(item['active'])
         item['scores'] = json.loads(item['scores'])
         item['sources'] = json.loads(item['sources'])
+        item['opportunity_status'] = ('pending' if item['analysis'] == PENDING_ANALYSIS else
+            'partial' if any(value is None for value in item['scores'].values()) else 'complete')
         result.append(item)
     return result
 
@@ -63,6 +66,29 @@ def create_social_pending(path, name):
         except sqlite3.IntegrityError as exc:
             raise FileExistsError('This keyword is already archived.') from exc
         return cursor.lastrowid
+
+def complete_opportunity_analysis(path, item_id, scores, analysis, sources):
+    if not isinstance(scores, dict) or set(scores) != set(LIMITS) or any(
+        value is not None and (type(value) is not int or not 0 <= value <= LIMITS[key])
+        for key, value in scores.items()):
+        raise ValueError('Provide five valid scores or null for unverified dimensions.')
+    if all(value is None for value in scores.values()): raise ValueError('At least one dimension must be assessed.')
+    if not isinstance(analysis, str) or not analysis.strip(): raise ValueError('Analysis is required.')
+    if not isinstance(sources, list) or not sources or any(not isinstance(x, str) or urlsplit(x).scheme not in ('http', 'https') or not urlsplit(x).netloc for x in sources):
+        raise ValueError('At least one valid source URL is required.')
+    with connect(path) as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT analysis, scores FROM keyword_research WHERE id=? AND active=1', (item_id,)).fetchone()
+        if not row: raise ValueError('Active pending analysis not found.')
+        previous = json.loads(row['scores'])
+        if row['analysis'] != PENDING_ANALYSIS and (not any(v is None for v in previous.values()) or
+            any(v is not None and scores[k] != v for k, v in previous.items()) or
+            not any(v is None and scores[k] is not None for k, v in previous.items())):
+            raise ValueError('Existing analysis was preserved; only unverified dimensions may be filled.')
+        changed = db.execute('UPDATE keyword_research SET score=?, scores=?, analysis=?, sources=? WHERE id=? AND active=1',
+            (sum(value for value in scores.values() if value is not None), json.dumps(scores), analysis.strip(), json.dumps(sources), item_id)).rowcount
+        if changed != 1: raise ValueError('Active pending analysis not found; existing analysis was preserved.')
+    return item_id
 
 def unarchive(path, item_id):
     with connect(path) as db:
