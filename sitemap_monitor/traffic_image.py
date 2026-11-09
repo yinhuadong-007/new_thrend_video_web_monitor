@@ -51,41 +51,60 @@ def delete(db, site_id):
     with sqlite3.connect(db) as conn:
         conn.execute('DELETE FROM site_traffic_images WHERE site_id=?', (site_id,))
 
-def capture_chart(domain: str) -> bytes:
-    try:
-        domain = domain.encode('idna').decode('ascii').lower()
-    except (AttributeError, UnicodeError) as exc:
-        raise ValueError('站点域名无效。') from exc
-    if len(domain) > 253 or not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', domain) or '..' in domain:
-        raise ValueError('站点域名无效。')
-    executable = shutil.which('opencli.cmd' if os.name == 'nt' else 'opencli')
-    if not executable:
-        raise ValueError('未找到 OpenCLI，请先安装并连接浏览器。')
-    command = [executable]
-    if os.name == 'nt':
-        node = shutil.which('node.exe')
-        entry = Path(executable).parent / 'node_modules' / '@jackwener' / 'opencli' / 'dist' / 'src' / 'main.js'
-        if not node or not entry.is_file():
-            raise ValueError('OpenCLI 安装不完整，请重新安装。')
-        command = [node, str(entry)]
-    session = 'traffic-' + uuid.uuid4().hex[:12]
-    def run(*args):
+class TrafficSession:
+    def __init__(self):
+        executable = shutil.which('opencli.cmd' if os.name == 'nt' else 'opencli')
+        if not executable:
+            raise ValueError('未找到 OpenCLI，请先安装并连接浏览器。')
+        self.command = [executable]
+        if os.name == 'nt':
+            node = shutil.which('node.exe')
+            entry = Path(executable).parent / 'node_modules' / '@jackwener' / 'opencli' / 'dist' / 'src' / 'main.js'
+            if not node or not entry.is_file():
+                raise ValueError('OpenCLI 安装不完整，请重新安装。')
+            self.command = [node, str(entry)]
+        self.session = 'traffic-' + uuid.uuid4().hex[:12]
+
+    def run(self, *args):
         try:
-            result = subprocess.run([*command, 'browser', '--session', session, *args], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=45)
+            result = subprocess.run([*self.command, 'browser', '--session', self.session, *args], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=45)
             payload = json.loads(result.stdout.strip())
             if result.returncode or not payload.get('ok'):
                 raise ValueError(payload.get('error', {}).get('message', '浏览器操作失败'))
             return payload.get('data')
         except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError) as exc:
             raise ValueError('OpenCLI 连接或操作失败，请检查浏览器连接。') from exc
-    try:
-        run('open', 'https://traffic.cv/')
-        run('fill', 'input[aria-label="Domain to analyze"]', domain, '--nth', '0')
-        run('click', 'main form button[type=submit]', '--nth', '0')
+
+    def __enter__(self):
+        try:
+            self.run('open', 'https://traffic.cv/')
+        except Exception:
+            self.__exit__(None, None, None)
+            raise
+        return self
+
+    def __exit__(self, *args):
+        try: self.run('close')
+        except ValueError: pass
+
+    def capture(self, domain: str) -> bytes:
+        try:
+            domain = domain.encode('idna').decode('ascii').lower()
+        except (AttributeError, UnicodeError) as exc:
+            raise ValueError('站点域名无效。') from exc
+        if len(domain) > 253 or not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', domain) or '..' in domain:
+            raise ValueError('站点域名无效。')
+        search = self.run('eval', "document.querySelector('input[aria-label^=\"Enter a domain\"]') ? 'report' : 'home'")
+        if search == 'report':
+            self.run('fill', 'input[aria-label^="Enter a domain"]', domain)
+            self.run('click', 'main form button[type=submit]')
+        else:
+            self.run('fill', 'input[aria-label="Domain to analyze"]', domain, '--nth', '0')
+            self.run('click', 'main form button[type=submit]', '--nth', '0')
         js = "(()=>{const h=[...document.querySelectorAll('h2')].find(e=>e.textContent.trim().toLowerCase()==='visits over time');const s=h&&h.closest('section');if(!s||!s.querySelector('svg.recharts-surface'))return null;s.scrollIntoView({block:'center'});const r=s.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,viewportWidth:innerWidth,viewportHeight:innerHeight,domain:document.querySelector('main h1')?.textContent?.trim()};})()"
         rect = None
         for _ in range(15):
-            rect = run('eval', js)
+            rect = self.run('eval', js)
             if isinstance(rect, str):
                 try: rect = json.loads(rect)
                 except ValueError: rect = None
@@ -95,20 +114,22 @@ def capture_chart(domain: str) -> bytes:
         else:
             raise ValueError('未找到该域名的流量趋势图，可能暂无数据。')
         time.sleep(1)
-        run('eval', "(()=>{document.querySelectorAll('.recharts-tooltip-wrapper').forEach(e=>e.style.visibility='hidden');return true})()")
-        rect = run('eval', js)
+        self.run('eval', "(()=>{document.querySelectorAll('.recharts-tooltip-wrapper').forEach(e=>e.style.visibility='hidden');return true})()")
+        rect = self.run('eval', js)
         if isinstance(rect, str): rect = json.loads(rect)
         if not rect or rect['x'] < 0 or rect['y'] < 0 or rect['x'] + rect['width'] > rect['viewportWidth'] or rect['y'] + rect['height'] > rect['viewportHeight']:
             raise ValueError('流量图未完整显示，无法截图。')
         with tempfile.TemporaryDirectory() as temp:
             path = str(Path(temp) / 'viewport.png')
-            run('screenshot', path)
+            self.run('screenshot', path)
             with Image.open(path) as image:
                 sx, sy = image.width / rect['viewportWidth'], image.height / rect['viewportHeight']
                 box = (round(rect['x']*sx), round(rect['y']*sy), round((rect['x']+rect['width'])*sx), round((rect['y']+rect['height'])*sy))
                 out = io.BytesIO()
                 image.crop(box).save(out, format='PNG')
                 return out.getvalue()
-    finally:
-        try: run('close')
-        except ValueError: pass
+
+
+def capture_chart(domain: str) -> bytes:
+    with TrafficSession() as session:
+        return session.capture(domain)

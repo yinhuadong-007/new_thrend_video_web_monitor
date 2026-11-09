@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import sqlite3
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -19,6 +21,7 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
     monitor = SitemapMonitor(database_path, fetch=fetch)
     app.config["MONITOR"] = monitor
     traffic_image.initialize(monitor.database_path)
+    traffic_capture_lock = threading.Lock()
 
     # Keep the legacy route bound to the seeded site's ID, even if its name changes.
     with sqlite3.connect(monitor.database_path) as connection:
@@ -235,6 +238,8 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
         site = site_for_id(site_id)
         if site is None:
             return error("站点不存在。", 404)
+        if not traffic_capture_lock.acquire(blocking=False):
+            return error("流量截图正在获取中，请稍后重试。", 409)
         try:
             domain = urlsplit(site["sitemap_url"]).hostname
             image = traffic_image.capture_chart(domain)
@@ -245,6 +250,36 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
             return jsonify({"success": True})
         except (ValueError, OSError) as exc:
             return error(str(exc), 502)
+        finally:
+            traffic_capture_lock.release()
+
+    @app.post('/api/sites/traffic-images/capture-all')
+    def capture_all_traffic_images():
+        if not traffic_capture_lock.acquire(blocking=False):
+            return error('流量截图正在获取中，请稍后重试。', 409)
+        sites = monitor.list_sites()
+        def event(item):
+            return json.dumps(item, ensure_ascii=False) + '\n'
+        def generate():
+            try:
+                try:
+                    with traffic_image.TrafficSession() as session:
+                        for site in sites:
+                            try:
+                                domain = urlsplit(site['sitemap_url']).hostname
+                                image = session.capture(domain)
+                                current = site_for_id(site['id'])
+                                if current is None or urlsplit(current['sitemap_url']).hostname != domain:
+                                    raise ValueError('站点已变更，请重新获取。')
+                                traffic_image.save(monitor.database_path, site['id'], image)
+                                yield event({'site_id': site['id'], 'name': site['name'], 'status': 'success'})
+                            except Exception as exc:
+                                yield event({'site_id': site['id'], 'name': site['name'], 'status': 'failed', 'error': str(exc)})
+                except Exception as exc:
+                    yield event({'status': 'error', 'error': str(exc)})
+            finally:
+                traffic_capture_lock.release()
+        return Response(generate(), mimetype='application/x-ndjson', headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
 
     @app.get("/api/sites")
     def list_sites():

@@ -1,5 +1,6 @@
 const button = document.querySelector('#crawl-button');
 const crawlAllButton = document.querySelector('#crawl-all-button');
+const captureAllTrafficButton = document.querySelector('#capture-all-traffic-button');
 const siteForm = document.querySelector('#site-form');
 const siteName = document.querySelector('#site-name');
 const siteSitemapUrl = document.querySelector('#site-sitemap-url');
@@ -25,6 +26,7 @@ let crawlingAll = false;
 let draggingSiteId = null;
 let reorderingSites = false;
 let capturingTrafficId = null;
+let capturingAllTraffic = false;
 let trafficImageVersion = Date.now();
 let detailRequestSequence = 0;
 let historyRequestSequence = 0;
@@ -88,7 +90,7 @@ function renderSiteCards(items) {
       <p class="site-counts">${counts}</p>${error}
       <div class="traffic-image-area">
         ${site.has_traffic_image ? `<button type="button" class="traffic-thumbnail" data-action="preview-traffic" aria-label="查看 ${escapeHtml(site.name)} 流量大图"><img src="/api/sites/${site.id}/traffic-image?v=${trafficImageVersion}" alt="${escapeHtml(site.name)} 流量趋势缩略图"></button>` : '<div class="traffic-placeholder">暂无流量图</div>'}
-        <div class="traffic-image-actions"><button type="button" class="secondary" data-action="upload-traffic">上传图片</button><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-upload-traffic hidden><button type="button" class="secondary" data-action="capture-traffic" ${capturingTrafficId !== null ? 'disabled' : ''}>${capturingTrafficId === site.id ? '获取中…' : '一键获取'}</button></div>
+        <div class="traffic-image-actions"><button type="button" class="secondary" data-action="upload-traffic" ${capturingAllTraffic ? 'disabled' : ''}>上传图片</button><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-upload-traffic hidden><button type="button" class="secondary" data-action="capture-traffic" ${capturingAllTraffic || capturingTrafficId !== null ? 'disabled' : ''}>${capturingTrafficId === site.id ? '获取中…' : '一键获取'}</button></div>
       </div>
       <div class="site-actions">
         <button type="button" class="secondary" data-action="select">查看</button>
@@ -108,8 +110,59 @@ function updateCrawlButtons() {
   button.textContent = crawlingSiteId === selectedSiteId ? '正在抓取…' : '抓取当前网站';
   crawlAllButton.disabled = crawlingAll || crawlingSiteId !== null || !sites.some(site => site.enabled);
   crawlAllButton.textContent = crawlingAll ? '正在抓取全部…' : '抓取全部启用网站';
+  captureAllTrafficButton.disabled = capturingAllTraffic || capturingTrafficId !== null || !sites.length;
+  captureAllTrafficButton.textContent = capturingAllTraffic ? '正在获取截图…' : '获取全部流量截图';
   renderSiteCards(sites);
 }
+
+captureAllTrafficButton.addEventListener('click', async () => {
+  if (capturingAllTraffic || capturingTrafficId !== null || !sites.length) return;
+  capturingAllTraffic = true;
+  const total = sites.length;
+  let done = 0, succeeded = 0;
+  const failed = [];
+  updateCrawlButtons();
+  showNotice(`正在获取流量截图：0 / ${total}`);
+  try {
+    const response = await fetch('/api/sites/traffic-images/capture-all', { method: 'POST' });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.error || `请求失败（${response.status}）。`);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = '';
+    const handle = line => {
+      const item = JSON.parse(line);
+      if (item.status === 'error') throw new Error(item.error || '批量获取失败。');
+      done += 1;
+      if (item.status === 'success') {
+        succeeded += 1;
+        const site = sites.find(value => value.id === item.site_id);
+        if (site) site.has_traffic_image = true;
+        trafficImageVersion = Date.now();
+        renderSiteCards(sites);
+      } else failed.push(`${item.name}（${item.error || '获取失败'}）`);
+      showNotice(`正在获取流量截图：${done} / ${total}`);
+    };
+    while (true) {
+      const { value, done: finished } = await reader.read();
+      pending += decoder.decode(value || new Uint8Array(), { stream: !finished });
+      const lines = pending.split('\n');
+      pending = lines.pop();
+      for (const line of lines) if (line.trim()) handle(line);
+      if (finished) break;
+    }
+    if (pending.trim()) handle(pending);
+    if (done !== total) throw new Error(`获取中断，已完成 ${done} / ${total} 个站点。`);
+    showNotice(`流量截图获取完成：成功 ${succeeded} 个${failed.length ? `，失败 ${failed.length} 个：${failed.join('；')}` : '。'}`, !!failed.length);
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    capturingAllTraffic = false;
+    updateCrawlButtons();
+  }
+});
 
 async function loadSites(preferredSiteId = selectedSiteId) {
   sites = await requestJson('/api/sites');
@@ -317,9 +370,9 @@ siteCards.addEventListener('click', async event => {
       dialog.showModal();
     }
     if (action.dataset.action === 'capture-traffic') {
-      if (capturingTrafficId !== null) return;
+      if (capturingAllTraffic || capturingTrafficId !== null) return;
       capturingTrafficId = siteId;
-      renderSiteCards(sites);
+      updateCrawlButtons();
       showNotice('正在打开 traffic.cv 查询并截取流量图，请稍候。');
       try {
         await requestJson(`/api/sites/${siteId}/traffic-image/capture`, { method: 'POST' });
@@ -328,7 +381,7 @@ siteCards.addEventListener('click', async event => {
         showNotice('流量图已获取。');
       } finally {
         capturingTrafficId = null;
-        renderSiteCards(sites);
+        updateCrawlButtons();
       }
     }
     if (action.dataset.action === 'select') await selectSite(siteId);
