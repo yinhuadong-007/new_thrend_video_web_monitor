@@ -89,7 +89,7 @@ function renderSiteCards(items) {
       <div class="site-url-row"><p class="site-url" title="${escapeHtml(site.sitemap_url)}">${escapeHtml(site.sitemap_url)}</p><button type="button" class="copy-domain" data-action="copy-domain" aria-label="复制 ${escapeHtml(site.name)} 的域名" title="复制域名"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="11" height="12" rx="2"></rect><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2"></path></svg></button></div>
       <p class="site-counts">${counts}</p>${error}
       <div class="traffic-image-area">
-        ${site.has_traffic_image ? `<button type="button" class="traffic-thumbnail" data-action="preview-traffic" aria-label="查看 ${escapeHtml(site.name)} 流量大图"><img src="/api/sites/${site.id}/traffic-image?v=${trafficImageVersion}" alt="${escapeHtml(site.name)} 流量趋势缩略图"></button>` : '<div class="traffic-placeholder">暂无流量图</div>'}
+        ${site.has_traffic_image ? `<button type="button" class="traffic-thumbnail" data-action="preview-traffic" aria-label="查看 ${escapeHtml(site.name)} 流量大图"><img src="/api/sites/${site.id}/traffic-image?v=${trafficImageVersion}" alt="${escapeHtml(site.name)} 流量趋势缩略图"></button>` : `<button type="button" class="traffic-placeholder" data-paste-traffic aria-label="${escapeHtml(site.name)} 暂无流量图，点击后按 Ctrl+V 粘贴图片">暂无流量图<br>点击后按 Ctrl+V 粘贴</button>`}
         <div class="traffic-image-actions"><button type="button" class="secondary" data-action="upload-traffic" ${capturingAllTraffic ? 'disabled' : ''}>上传图片</button><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-upload-traffic hidden><button type="button" class="secondary" data-action="capture-traffic" ${capturingAllTraffic || capturingTrafficId !== null ? 'disabled' : ''}>${capturingTrafficId === site.id ? '获取中…' : '一键获取'}</button></div>
       </div>
       <div class="site-actions">
@@ -416,20 +416,40 @@ siteCards.addEventListener('click', async event => {
     }
   } catch (error) { showNotice(error.message, true); }
 });
+async function uploadTrafficImage(siteId, file) {
+  const data = new FormData();
+  data.append('image', file);
+  await requestJson(`/api/sites/${siteId}/traffic-image`, { method: 'POST', body: data });
+  const site = sites.find(item => item.id === siteId);
+  if (site) site.has_traffic_image = true;
+  trafficImageVersion = Date.now();
+  renderSiteCards(sites);
+  showNotice('图片已上传。');
+}
 siteCards.addEventListener('change', async event => {
   const input = event.target.closest('[data-upload-traffic]');
   if (!input || !input.files.length) return;
   const siteId = Number(input.closest('[data-site-id]').dataset.siteId);
-  const data = new FormData();
-  data.append('image', input.files[0]);
-  try {
-    await requestJson(`/api/sites/${siteId}/traffic-image`, { method: 'POST', body: data });
-    const site = sites.find(item => item.id === siteId);
-    if (site) site.has_traffic_image = true;
-    trafficImageVersion = Date.now();
-    renderSiteCards(sites);
-    showNotice('图片已上传。');
-  } catch (error) { showNotice(error.message, true); input.value = ''; }
+  try { await uploadTrafficImage(siteId, input.files[0]); }
+  catch (error) { showNotice(error.message, true); input.value = ''; }
+});
+siteCards.addEventListener('paste', async event => {
+  const box = event.target.closest('[data-paste-traffic]');
+  if (!box) return;
+  event.preventDefault();
+  if (capturingAllTraffic || capturingTrafficId !== null) {
+    showNotice('正在获取流量截图，请稍后再粘贴。', true);
+    return;
+  }
+  const item = Array.from(event.clipboardData?.items || []).find(value => value.kind === 'file' && value.type.startsWith('image/'));
+  const file = item?.getAsFile();
+  if (!file) {
+    showNotice('剪贴板中没有图片，请先复制图片。', true);
+    return;
+  }
+  const siteId = Number(box.closest('[data-site-id]').dataset.siteId);
+  try { await uploadTrafficImage(siteId, file); }
+  catch (error) { showNotice(error.message, true); }
 });
 siteCards.addEventListener('dragstart', event => {
   const card = event.target.closest('[data-site-id]');
