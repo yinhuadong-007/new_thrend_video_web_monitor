@@ -108,10 +108,10 @@ class TrafficSession:
           const visits=section('visits over time'), regions=section('top regions'), keywords=section('top keywords');
           const sources=[...document.querySelectorAll('main section')].find(s=>
             [...s.querySelectorAll('h2')].some(h=>h.textContent.trim().toLowerCase()==='traffic sources') && s.getBoundingClientRect().width>0);
-          if(!h1||!visits?.querySelector('svg.recharts-surface')||!regions||!keywords||!sources)return null;
+          if(!h1||!visits?.querySelector('svg.recharts-surface')||!sources)return null;
           const title=h1.parentElement.getBoundingClientRect();
           const header=h1.closest('.container')?.getBoundingClientRect();
-          const cards=[visits,sources,regions,keywords].map(e=>e.getBoundingClientRect());
+          const cards=[visits,sources,regions,keywords].filter(Boolean).map(e=>e.getBoundingClientRect());
           if(!header||cards.some(r=>r.width<=0||r.height<=0))return null;
           const left=Math.min(...cards.map(r=>r.left)), right=Math.max(...cards.map(r=>r.right));
           const top=Math.min(title.top, h1.closest('.container').querySelector('aside')?.getBoundingClientRect().top ?? title.top);
