@@ -42,6 +42,13 @@ def save(db, site_id, data):
             raise ValueError('站点不存在。')
         conn.execute('INSERT INTO site_traffic_images(site_id,image,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(site_id) DO UPDATE SET image=excluded.image, updated_at=excluded.updated_at', (site_id, normalized))
 
+
+def save_if_missing(db, site_id, data):
+    normalized = normalize_image(data)
+    with sqlite3.connect(db) as conn:
+        cursor = conn.execute('INSERT INTO site_traffic_images(site_id,image,updated_at) SELECT ?,?,CURRENT_TIMESTAMP WHERE EXISTS (SELECT 1 FROM sites WHERE id=?) ON CONFLICT(site_id) DO NOTHING', (site_id, normalized, site_id))
+        return cursor.rowcount == 1
+
 def get(db, site_id):
     with sqlite3.connect(db) as conn:
         row = conn.execute('SELECT i.image FROM site_traffic_images i JOIN sites s ON s.id=i.site_id WHERE i.site_id=?', (site_id,)).fetchone()

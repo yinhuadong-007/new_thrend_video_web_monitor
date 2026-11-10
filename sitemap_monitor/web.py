@@ -261,31 +261,49 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
         if request.method == 'GET':
             with traffic_job_lock:
                 return jsonify(traffic_job)
+        missing_text = request.args.get('missing', '0')
+        if missing_text not in {'0', '1'}:
+            return error('Invalid missing filter.', 400)
+        missing_only = missing_text == '1'
         if not traffic_capture_lock.acquire(blocking=False):
             return error('流量截图正在获取中，请稍后重试。', 409)
         try:
             sites = monitor.list_sites()
+            if missing_only:
+                sites = [site for site in sites if traffic_image.get(monitor.database_path, site['id']) is None]
         except Exception:
             traffic_capture_lock.release()
             raise
-        job = {'id': uuid.uuid4().hex, 'status': 'running', 'total': len(sites), 'current': None, 'results': []}
+        job = {'id': uuid.uuid4().hex, 'status': 'running', 'mode': 'missing' if missing_only else 'all', 'total': len(sites), 'current': None, 'results': []}
         with traffic_job_lock:
             traffic_job = job
         def worker():
             try:
                 try:
+                    if not sites:
+                        with traffic_job_lock:
+                            job['status'] = 'completed'
+                        return
                     with traffic_image.TrafficSession() as session:
                         for site in sites:
                             with traffic_job_lock:
                                 job['current'] = site['name']
                             try:
+                                if missing_only and traffic_image.get(monitor.database_path, site['id']) is not None:
+                                    with traffic_job_lock:
+                                        job['results'].append({'site_id': site['id'], 'name': site['name'], 'status': 'skipped'})
+                                    continue
                                 domain = urlsplit(site['sitemap_url']).hostname
                                 image = session.capture(domain)
                                 current = site_for_id(site['id'])
                                 if current is None or urlsplit(current['sitemap_url']).hostname != domain:
                                     raise ValueError('站点已变更，请重新获取。')
-                                traffic_image.save(monitor.database_path, site['id'], image)
-                                item = {'site_id': site['id'], 'name': site['name'], 'status': 'success'}
+                                if missing_only:
+                                    saved = traffic_image.save_if_missing(monitor.database_path, site['id'], image)
+                                else:
+                                    traffic_image.save(monitor.database_path, site['id'], image)
+                                    saved = True
+                                item = {'site_id': site['id'], 'name': site['name'], 'status': 'success' if saved else 'skipped'}
                             except Exception as exc:
                                 item = {'site_id': site['id'], 'name': site['name'], 'status': 'failed', 'error': str(exc)}
                             with traffic_job_lock:
