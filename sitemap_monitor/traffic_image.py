@@ -101,7 +101,24 @@ class TrafficSession:
         else:
             self.run('fill', 'input[aria-label="Domain to analyze"]', domain, '--nth', '0')
             self.run('click', 'main form button[type=submit]', '--nth', '0')
-        js = "(()=>{const h=[...document.querySelectorAll('h2')].find(e=>e.textContent.trim().toLowerCase()==='visits over time');const s=h&&h.closest('section');if(!s||!s.querySelector('svg.recharts-surface'))return null;s.scrollIntoView({block:'center'});const r=s.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,viewportWidth:innerWidth,viewportHeight:innerHeight,domain:document.querySelector('main h1')?.textContent?.trim()};})()"
+        js = """(()=>{
+          const h1=document.querySelector('main h1');
+          const headings=[...document.querySelectorAll('main h2')];
+          const section=name=>headings.find(h=>h.textContent.trim().toLowerCase()===name)?.closest('section');
+          const visits=section('visits over time'), regions=section('top regions'), keywords=section('top keywords');
+          const sources=[...document.querySelectorAll('main section')].find(s=>
+            [...s.querySelectorAll('h2')].some(h=>h.textContent.trim().toLowerCase()==='traffic sources') && s.getBoundingClientRect().width>0);
+          if(!h1||!visits?.querySelector('svg.recharts-surface')||!regions||!keywords||!sources)return null;
+          const title=h1.parentElement.getBoundingClientRect();
+          const header=h1.closest('.container')?.getBoundingClientRect();
+          const cards=[visits,sources,regions,keywords].map(e=>e.getBoundingClientRect());
+          if(!header||cards.some(r=>r.width<=0||r.height<=0))return null;
+          const left=Math.min(...cards.map(r=>r.left)), right=Math.max(...cards.map(r=>r.right));
+          const top=Math.min(title.top, h1.closest('.container').querySelector('aside')?.getBoundingClientRect().top ?? title.top);
+          const bottom=Math.max(...cards.map(r=>r.bottom));
+          return {x:left+scrollX,y:top+scrollY,width:right-left,height:bottom-top,
+            viewportWidth:innerWidth,viewportHeight:innerHeight,domain:h1.textContent.trim()};
+        })()"""
         rect = None
         for _ in range(15):
             rect = self.run('eval', js)
@@ -112,22 +129,44 @@ class TrafficSession:
                 break
             time.sleep(2)
         else:
-            raise ValueError('未找到该域名的流量趋势图，可能暂无数据。')
+            raise ValueError('未找到完整流量报告，可能暂无数据。')
         time.sleep(1)
-        self.run('eval', "(()=>{document.querySelectorAll('.recharts-tooltip-wrapper').forEach(e=>e.style.visibility='hidden');return true})()")
+        self.run('eval', "(()=>{const style=document.createElement('style');style.textContent='.recharts-tooltip-wrapper{visibility:hidden!important}';document.head.appendChild(style);return true})()")
         rect = self.run('eval', js)
         if isinstance(rect, str): rect = json.loads(rect)
-        if not rect or rect['x'] < 0 or rect['y'] < 0 or rect['x'] + rect['width'] > rect['viewportWidth'] or rect['y'] + rect['height'] > rect['viewportHeight']:
-            raise ValueError('流量图未完整显示，无法截图。')
+        if not rect or rect['domain'].lower() != domain or rect['x'] < 0 or rect['y'] < 0 or rect['width'] <= 0 or rect['height'] <= 0:
+            raise ValueError('流量报告未完整加载，无法截图。')
         with tempfile.TemporaryDirectory() as temp:
-            path = str(Path(temp) / 'viewport.png')
-            self.run('screenshot', path)
-            with Image.open(path) as image:
-                sx, sy = image.width / rect['viewportWidth'], image.height / rect['viewportHeight']
-                box = (round(rect['x']*sx), round(rect['y']*sy), round((rect['x']+rect['width'])*sx), round((rect['y']+rect['height'])*sy))
-                out = io.BytesIO()
-                image.crop(box).save(out, format='PNG')
-                return out.getvalue()
+            path = str(Path(temp) / 'report-viewport.png')
+            current = rect['y']
+            end = rect['y'] + rect['height']
+            result = None
+            while current < end - 0.5:
+                scroll_target = max(0, int(current - 80))
+                position = self.run('eval', f'(()=>{{window.scrollTo(0,{scroll_target});return {{x:scrollX,y:scrollY}}}})()')
+                if isinstance(position, str): position = json.loads(position)
+                visible_y = current - position['y']
+                if visible_y < 0 or visible_y >= rect['viewportHeight']:
+                    raise ValueError('无法完整显示流量报告。')
+                self.run('screenshot', path)
+                with Image.open(path) as image:
+                    sx, sy = image.width / rect['viewportWidth'], image.height / rect['viewportHeight']
+                    if result is None:
+                        result = Image.new('RGB', (round(rect['width']*sx), round(rect['height']*sy)))
+                    next_y = min(end, position['y'] + rect['viewportHeight'])
+                    if next_y <= current:
+                        raise ValueError('无法完整截取流量报告。')
+                    left = round((rect['x'] - position['x']) * sx)
+                    top = round(visible_y * sy)
+                    bottom = round((next_y - position['y']) * sy)
+                    if left < 0 or left + result.width > image.width or bottom > image.height:
+                        raise ValueError('流量报告超出截图范围。')
+                    segment = image.crop((left, top, left + result.width, bottom))
+                    result.paste(segment, (0, round((current - rect['y']) * sy)))
+                    current = next_y
+            out = io.BytesIO()
+            result.save(out, format='PNG')
+            return out.getvalue()
 
 
 def capture_chart(domain: str) -> bytes:

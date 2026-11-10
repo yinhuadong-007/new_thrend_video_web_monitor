@@ -1,4 +1,5 @@
 import io
+import re
 from PIL import Image
 from sitemap_monitor.web import create_app
 
@@ -34,3 +35,26 @@ def test_capture_uses_only_domain_and_keeps_old_image_on_failure(tmp_path, monke
     monkeypatch.setattr(traffic_image, 'capture_chart', fail)
     assert client.post('/api/sites/1/traffic-image/capture').status_code == 502
     assert client.get('/api/sites/1/traffic-image').data == original
+
+
+def test_capture_stitches_complete_report_beyond_viewport(monkeypatch):
+    from sitemap_monitor import traffic_image
+    session = traffic_image.TrafficSession.__new__(traffic_image.TrafficSession)
+    calls = []
+    report = {'x': 20, 'y': 100, 'width': 200, 'height': 400,
+              'viewportWidth': 300, 'viewportHeight': 300, 'domain': 'example.com'}
+    def run(*args):
+        calls.append(args)
+        if args[0] == 'eval':
+            if 'Enter a domain' in args[1]: return 'home'
+            if 'tooltip-wrapper' in args[1]: return True
+            if 'window.scrollTo(0,' in args[1]:
+                return {'x': 0, 'y': int(re.search(r'scrollTo\(0,(\d+)\)', args[1]).group(1))}
+            return report
+        if args[0] == 'screenshot':
+            Image.new('RGB', (600, 600), 'white').save(args[1], 'PNG')
+    session.run = run
+    monkeypatch.setattr(traffic_image.time, 'sleep', lambda _: None)
+    result = Image.open(io.BytesIO(session.capture('example.com')))
+    assert result.size == (400, 800)
+    assert sum(call[0] == 'screenshot' for call in calls) >= 2
