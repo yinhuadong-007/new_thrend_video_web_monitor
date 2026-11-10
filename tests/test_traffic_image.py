@@ -58,3 +58,20 @@ def test_capture_stitches_complete_report_beyond_viewport(monkeypatch):
     result = Image.open(io.BytesIO(session.capture('example.com')))
     assert result.size == (400, 800)
     assert sum(call[0] == 'screenshot' for call in calls) >= 2
+
+
+def test_capture_accepts_report_when_www_is_canonicalized(monkeypatch):
+    from sitemap_monitor import traffic_image
+    session = traffic_image.TrafficSession.__new__(traffic_image.TrafficSession)
+    report = {'x': 0, 'y': 100, 'width': 200, 'height': 100,
+              'viewportWidth': 300, 'viewportHeight': 300, 'domain': 'example.com'}
+    def run(*args):
+        if args[0] == 'eval':
+            if 'Enter a domain' in args[1]: return 'home'
+            if 'tooltip-wrapper' in args[1]: return True
+            if 'window.scrollTo(0,' in args[1]: return {'x': 0, 'y': 20}
+            return report
+        if args[0] == 'screenshot': Image.new('RGB', (300, 300), 'white').save(args[1], 'PNG')
+    session.run = run
+    monkeypatch.setattr(traffic_image.time, 'sleep', lambda _: None)
+    assert Image.open(io.BytesIO(session.capture('www.example.com'))).size == (200, 100)

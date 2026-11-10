@@ -1,6 +1,7 @@
 const button = document.querySelector('#crawl-button');
 const crawlAllButton = document.querySelector('#crawl-all-button');
 const captureAllTrafficButton = document.querySelector('#capture-all-traffic-button');
+const trafficJobStatus = document.querySelector('#traffic-job-status');
 const siteForm = document.querySelector('#site-form');
 const siteName = document.querySelector('#site-name');
 const siteSitemapUrl = document.querySelector('#site-sitemap-url');
@@ -27,6 +28,9 @@ let draggingSiteId = null;
 let reorderingSites = false;
 let capturingTrafficId = null;
 let capturingAllTraffic = false;
+let trafficJobId = null;
+let trafficJobSeen = 0;
+let trafficPollTimer = null;
 let trafficImageVersion = Date.now();
 let detailRequestSequence = 0;
 let historyRequestSequence = 0;
@@ -44,6 +48,14 @@ async function requestJson(url, options) {
 function showNotice(message, error = false) {
   notice.textContent = message;
   notice.className = `notice ${error ? 'error' : ''}`;
+}
+
+function showTrafficNotice(message, error = false) {
+  if (trafficJobStatus) {
+    trafficJobStatus.textContent = message;
+    trafficJobStatus.className = `traffic-job-status ${error ? 'error' : ''}`;
+  }
+  showNotice(message, error);
 }
 
 function resetSummary(message = '选择一条抓取记录查看详情。') {
@@ -117,52 +129,63 @@ function updateCrawlButtons() {
   renderSiteCards(sites);
 }
 
+function updateTrafficJob(job) {
+  if (!job || !job.status || !Array.isArray(job.results)) return;
+  if (job.id !== trafficJobId) { trafficJobId = job.id; trafficJobSeen = 0; }
+  const fresh = job.results.slice(trafficJobSeen);
+  for (const item of fresh) {
+    if (item.status === 'success') {
+      const site = sites.find(value => value.id === item.site_id);
+      if (site) site.has_traffic_image = true;
+    }
+  }
+  if (fresh.some(item => item.status === 'success')) trafficImageVersion = Date.now();
+  trafficJobSeen = job.results.length;
+  capturingAllTraffic = job.status === 'running';
+  updateCrawlButtons();
+  if (capturingAllTraffic) {
+    showTrafficNotice(`正在获取流量截图：${job.results.length} / ${job.total}${job.current ? `，当前：${job.current}` : ''}`);
+    if (!trafficPollTimer) trafficPollTimer = setTimeout(pollTrafficJob, 2000);
+    return;
+  }
+  if (job.status === 'failed') {
+    showTrafficNotice(`截图任务中断：${job.error || '未知错误'}（已处理 ${job.results.length} / ${job.total}）`, true);
+    return;
+  }
+  const failed = job.results.filter(item => item.status !== 'success');
+  const succeeded = job.results.length - failed.length;
+  showTrafficNotice(`流量截图获取完成：成功 ${succeeded} 个${failed.length ? `，失败 ${failed.length} 个：${failed.map(item => `${item.name}（${item.error || '获取失败'}）`).join('；')}` : '。'}`, !!failed.length);
+}
+
+async function pollTrafficJob() {
+  trafficPollTimer = null;
+  try {
+    const job = await requestJson('/api/sites/traffic-images/capture-all');
+    if (!job && capturingAllTraffic) {
+      capturingAllTraffic = false;
+      updateCrawlButtons();
+      showTrafficNotice('服务已重启，截图任务已中断，请重新获取。', true);
+      return;
+    }
+    updateTrafficJob(job);
+  } catch (error) {
+    showTrafficNotice(`无法获取截图进度：${error.message}。任务可能仍在运行，正在重试。`, true);
+    if (capturingAllTraffic && !trafficPollTimer) trafficPollTimer = setTimeout(pollTrafficJob, 3000);
+  }
+}
+
 captureAllTrafficButton?.addEventListener('click', async () => {
   if (capturingAllTraffic || capturingTrafficId !== null || !sites.length) return;
   capturingAllTraffic = true;
-  const total = sites.length;
-  let done = 0, succeeded = 0;
-  const failed = [];
   updateCrawlButtons();
-  showNotice(`正在获取流量截图：0 / ${total}`);
+  showTrafficNotice('正在启动流量截图任务…');
   try {
-    const response = await fetch('/api/sites/traffic-images/capture-all', { method: 'POST' });
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}));
-      throw new Error(body.error || `请求失败（${response.status}）。`);
-    }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let pending = '';
-    const handle = line => {
-      const item = JSON.parse(line);
-      if (item.status === 'error') throw new Error(item.error || '批量获取失败。');
-      done += 1;
-      if (item.status === 'success') {
-        succeeded += 1;
-        const site = sites.find(value => value.id === item.site_id);
-        if (site) site.has_traffic_image = true;
-        trafficImageVersion = Date.now();
-        renderSiteCards(sites);
-      } else failed.push(`${item.name}（${item.error || '获取失败'}）`);
-      showNotice(`正在获取流量截图：${done} / ${total}`);
-    };
-    while (true) {
-      const { value, done: finished } = await reader.read();
-      pending += decoder.decode(value || new Uint8Array(), { stream: !finished });
-      const lines = pending.split('\n');
-      pending = lines.pop();
-      for (const line of lines) if (line.trim()) handle(line);
-      if (finished) break;
-    }
-    if (pending.trim()) handle(pending);
-    if (done !== total) throw new Error(`获取中断，已完成 ${done} / ${total} 个站点。`);
-    showNotice(`流量截图获取完成：成功 ${succeeded} 个${failed.length ? `，失败 ${failed.length} 个：${failed.join('；')}` : '。'}`, !!failed.length);
+    const job = await requestJson('/api/sites/traffic-images/capture-all', { method: 'POST' });
+    updateTrafficJob(job);
   } catch (error) {
-    showNotice(error.message, true);
-  } finally {
     capturingAllTraffic = false;
     updateCrawlButtons();
+    showTrafficNotice(error.message, true);
   }
 });
 
@@ -492,4 +515,4 @@ rows.addEventListener('click', event => { if (event.target.matches('.copy')) nav
 urlFilter.addEventListener('input', applyFilters);
 groupFilter.addEventListener('change', applyFilters);
 document.querySelector('#clear-filters').addEventListener('click', () => { urlFilter.value = ''; groupFilter.value = ''; applyFilters(); });
-loadSites().catch(error => showNotice(error.message, true));
+loadSites().then(() => pollTrafficJob()).catch(error => showNotice(error.message, true));

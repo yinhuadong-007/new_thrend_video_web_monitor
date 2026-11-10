@@ -14,6 +14,8 @@
 .site-management { margin-bottom:14px; }
 .section-heading { display:flex; align-items:center; justify-content:space-between; gap:16px; }
 .section-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.traffic-job-status { margin:12px 0 0; padding:10px 12px; border-radius:8px; background:#1e3b24; color:#d9ffc3; overflow-wrap:anywhere; }
+.traffic-job-status.error { background:#48252b; color:#ffd8d8; }
 .section-heading p { margin:8px 0 0; }
 .site-form { display:grid; grid-template-columns:minmax(180px,1fr) minmax(280px,2fr) auto; align-items:end; gap:12px; margin:22px 0; }
 .site-form label { display:grid; gap:7px; color:var(--muted); font-size:.85rem; font-weight:600; }

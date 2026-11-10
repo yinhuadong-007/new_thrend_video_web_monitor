@@ -125,7 +125,7 @@ class TrafficSession:
             if isinstance(rect, str):
                 try: rect = json.loads(rect)
                 except ValueError: rect = None
-            if isinstance(rect, dict) and rect.get('domain', '').lower() == domain.lower():
+            if isinstance(rect, dict) and rect.get('domain', '').lower().removeprefix('www.') == domain.removeprefix('www.'):
                 break
             time.sleep(2)
         else:
@@ -134,7 +134,7 @@ class TrafficSession:
         self.run('eval', "(()=>{const style=document.createElement('style');style.textContent='.recharts-tooltip-wrapper{visibility:hidden!important}';document.head.appendChild(style);return true})()")
         rect = self.run('eval', js)
         if isinstance(rect, str): rect = json.loads(rect)
-        if not rect or rect['domain'].lower() != domain or rect['x'] < 0 or rect['y'] < 0 or rect['width'] <= 0 or rect['height'] <= 0:
+        if not rect or rect['domain'].lower().removeprefix('www.') != domain.removeprefix('www.') or rect['x'] < 0 or rect['y'] < 0 or rect['width'] <= 0 or rect['height'] <= 0:
             raise ValueError('流量报告未完整加载，无法截图。')
         with tempfile.TemporaryDirectory() as temp:
             path = str(Path(temp) / 'report-viewport.png')

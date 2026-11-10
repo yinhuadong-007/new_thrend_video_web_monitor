@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import csv
 import io
-import json
 import sqlite3
 import threading
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -22,6 +22,8 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
     app.config["MONITOR"] = monitor
     traffic_image.initialize(monitor.database_path)
     traffic_capture_lock = threading.Lock()
+    traffic_job_lock = threading.Lock()
+    traffic_job = None
 
     # Keep the legacy route bound to the seeded site's ID, even if its name changes.
     with sqlite3.connect(monitor.database_path) as connection:
@@ -253,18 +255,29 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
         finally:
             traffic_capture_lock.release()
 
-    @app.post('/api/sites/traffic-images/capture-all')
+    @app.route('/api/sites/traffic-images/capture-all', methods=['GET', 'POST'])
     def capture_all_traffic_images():
+        nonlocal traffic_job
+        if request.method == 'GET':
+            with traffic_job_lock:
+                return jsonify(traffic_job)
         if not traffic_capture_lock.acquire(blocking=False):
             return error('流量截图正在获取中，请稍后重试。', 409)
-        sites = monitor.list_sites()
-        def event(item):
-            return json.dumps(item, ensure_ascii=False) + '\n'
-        def generate():
+        try:
+            sites = monitor.list_sites()
+        except Exception:
+            traffic_capture_lock.release()
+            raise
+        job = {'id': uuid.uuid4().hex, 'status': 'running', 'total': len(sites), 'current': None, 'results': []}
+        with traffic_job_lock:
+            traffic_job = job
+        def worker():
             try:
                 try:
                     with traffic_image.TrafficSession() as session:
                         for site in sites:
+                            with traffic_job_lock:
+                                job['current'] = site['name']
                             try:
                                 domain = urlsplit(site['sitemap_url']).hostname
                                 image = session.capture(domain)
@@ -272,14 +285,31 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
                                 if current is None or urlsplit(current['sitemap_url']).hostname != domain:
                                     raise ValueError('站点已变更，请重新获取。')
                                 traffic_image.save(monitor.database_path, site['id'], image)
-                                yield event({'site_id': site['id'], 'name': site['name'], 'status': 'success'})
+                                item = {'site_id': site['id'], 'name': site['name'], 'status': 'success'}
                             except Exception as exc:
-                                yield event({'site_id': site['id'], 'name': site['name'], 'status': 'failed', 'error': str(exc)})
+                                item = {'site_id': site['id'], 'name': site['name'], 'status': 'failed', 'error': str(exc)}
+                            with traffic_job_lock:
+                                job['results'].append(item)
+                    with traffic_job_lock:
+                        job['status'] = 'completed'
                 except Exception as exc:
-                    yield event({'status': 'error', 'error': str(exc)})
+                    with traffic_job_lock:
+                        job['status'] = 'failed'
+                        job['error'] = str(exc)
             finally:
+                with traffic_job_lock:
+                    job['current'] = None
                 traffic_capture_lock.release()
-        return Response(generate(), mimetype='application/x-ndjson', headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
+        try:
+            threading.Thread(target=worker, daemon=True).start()
+        except Exception:
+            traffic_capture_lock.release()
+            with traffic_job_lock:
+                job['status'] = 'failed'
+                job['error'] = '无法启动截图任务。'
+            raise
+        with traffic_job_lock:
+            return jsonify(job), 202
 
     @app.get("/api/sites")
     def list_sites():
