@@ -34,6 +34,19 @@ def normalize_image(data: bytes) -> bytes:
 def initialize(db):
     with sqlite3.connect(db) as conn:
         conn.execute('CREATE TABLE IF NOT EXISTS site_traffic_images (site_id INTEGER PRIMARY KEY, image BLOB NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)')
+        conn.execute('CREATE TABLE IF NOT EXISTS reference_traffic_images (name TEXT PRIMARY KEY, image BLOB NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)')
+
+
+def get_reference(db, name):
+    with sqlite3.connect(db) as conn:
+        row = conn.execute('SELECT image FROM reference_traffic_images WHERE name=?', (name,)).fetchone()
+        return row[0] if row else None
+
+
+def save_reference(db, name, data):
+    normalized = normalize_image(data)
+    with sqlite3.connect(db) as conn:
+        conn.execute('INSERT INTO reference_traffic_images(name,image,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(name) DO UPDATE SET image=excluded.image,updated_at=excluded.updated_at', (name, normalized))
 
 def save(db, site_id, data):
     normalized = normalize_image(data)

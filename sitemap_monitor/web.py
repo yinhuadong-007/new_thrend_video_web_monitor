@@ -217,6 +217,48 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
             return None, "Enabled must be a boolean."
         return {"name": name.strip(), "sitemap_url": sitemap_url, "enabled": enabled}, None
 
+    @app.get('/api/popliqo-card')
+    def popliqo_card():
+        with monitor._connection() as connection:
+            row = connection.execute('SELECT status,finished_at,total_links,new_links,error_message FROM popliqo_reference_crawls ORDER BY id DESC LIMIT 1').fetchone()
+        info = dict(row) if row else {'status': None, 'finished_at': None, 'total_links': None, 'new_links': None, 'error_message': None}
+        info['has_traffic_image'] = traffic_image.get_reference(monitor.database_path, 'popliqo') is not None
+        return jsonify(info)
+
+    @app.post('/api/popliqo-card/refresh')
+    def popliqo_card_refresh():
+        result = monitor.refresh_popliqo_reference()
+        return jsonify(result), 200 if result['status'] == 'success' else 502
+
+    @app.route('/api/popliqo-card/traffic-image', methods=['GET', 'POST'])
+    def popliqo_card_image():
+        if request.method == 'GET':
+            image = traffic_image.get_reference(monitor.database_path, 'popliqo')
+            if image is None:
+                return error('尚无图片。', 404)
+            return Response(image, mimetype='image/png', headers={'Cache-Control': 'no-store'})
+        upload = request.files.get('image')
+        if upload is None:
+            return error('请选择图片。', 400)
+        try:
+            traffic_image.save_reference(monitor.database_path, 'popliqo', upload.stream.read(traffic_image.MAX_BYTES + 1))
+            return jsonify({'success': True})
+        except ValueError as exc:
+            return error(str(exc), 400)
+
+    @app.post('/api/popliqo-card/traffic-image/capture')
+    def popliqo_card_capture():
+        if not traffic_capture_lock.acquire(blocking=False):
+            return error('流量截图正在获取中，请稍后重试。', 409)
+        try:
+            image = traffic_image.capture_chart('popliqo.com')
+            traffic_image.save_reference(monitor.database_path, 'popliqo', image)
+            return jsonify({'success': True})
+        except (ValueError, OSError) as exc:
+            return error(str(exc), 502)
+        finally:
+            traffic_capture_lock.release()
+
     @app.route("/api/sites/<int:site_id>/traffic-image", methods=["GET", "POST"])
     def site_traffic_image(site_id):
         if site_for_id(site_id) is None:
