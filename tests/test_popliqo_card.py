@@ -7,6 +7,29 @@ from PIL import Image
 from sitemap_monitor.web import create_app
 
 
+def test_popliqo_template_list_uses_latest_successful_snapshot(tmp_path):
+    app = create_app(tmp_path / 'monitor.db')
+    monitor = app.config['MONITOR']
+    sitemap = lambda urls: '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + ''.join(f'<url><loc>{url}</loc><lastmod>2026-11-10</lastmod></url>' for url in urls) + '</urlset>'
+    monitor.fetch = lambda _: sitemap(['https://popliqo.com/template/old', 'https://popliqo.com/template/new'])
+    assert monitor.refresh_popliqo_reference()['status'] == 'success'
+    monitor.save_popliqo_analyses([{'kind':'template', 'slug':'new', 'label':'template', 'keyword_name':'New', 'analysis_note':'verified'}])
+    monitor.fetch = lambda _: sitemap(['https://popliqo.com/template/new', 'https://popliqo.com/templates/category'])
+    latest = monitor.refresh_popliqo_reference()
+    def fail(_): raise ValueError('offline')
+    monitor.fetch = fail
+    assert monitor.refresh_popliqo_reference()['status'] == 'failed'
+    client = app.test_client()
+    result = client.get('/api/popliqo-card/templates').get_json()
+    assert result['crawl_id'] == latest['crawl_id']
+    assert {item['slug'] for item in result['items']} == {'new', 'category'}
+    named = next(item for item in result['items'] if item['slug'] == 'new')
+    assert named['keyword_name'] == 'New' and named['label'] == 'template'
+    assert named['analysis_note'] == 'verified' and named['url'] == 'https://popliqo.com/template/new'
+    pending = next(item for item in result['items'] if item['slug'] == 'category')
+    assert pending['status'] == 'pending'
+
+
 def test_popliqo_card_uses_reference_crawls_and_own_image(tmp_path, monkeypatch):
     from sitemap_monitor import traffic_image
     app = create_app(tmp_path / 'monitor.db')
@@ -58,6 +81,30 @@ vm.runInContext(fs.readFileSync('sitemap_monitor/static/popliqo-card.js','utf8')
 (async()=>{await new Promise(r=>setTimeout(r,0));assert.match(card.innerHTML,/Popliqo/);assert.match(card.innerHTML,/71/);
  const action={dataset:{action:'refresh'}};
  await card.handlers.click({target:{closest:()=>action}});assert.equal(refreshed,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+    result = subprocess.run(['node', '-e', script], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, encoding='utf-8')
+    assert result.returncode == 0, result.stderr
+
+
+def test_popliqo_view_button_opens_saved_template_list():
+    if not shutil.which('node'):
+        pytest.skip('Node.js is unavailable')
+    script = r"""
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const card={innerHTML:'',handlers:{},addEventListener(n,f){this.handlers[n]=f}};
+const controls={}; let dialog;
+function element(){return {innerHTML:'',textContent:'',value:'',handlers:{},addEventListener(n,f){this.handlers[n]=f},focus(){}}}
+const document={querySelector:s=>s==='#popliqo-card'?card:null,body:{appendChild(d){dialog=d}},createElement(){return {
+ innerHTML:'',addEventListener(){},showModal(){},remove(){},close(){},querySelector(s){return controls[s]??=element()}}}};
+const payload={crawl_id:1,finished_at:'2026-11-10T00:00:00Z',items:[{slug:'example-effect',keyword_name:'Example Effect',url:'https://popliqo.com/template/example-effect',status:'analyzed',label:'template',discovered_at:'2026-11-10T00:00:00Z'}]};
+const ctx=vm.createContext({document,window:{},navigator:{},URL,Date,Intl,FormData:class {},console,
+ fetch:async url=>({ok:true,json:async()=>url.endsWith('/templates')?payload:{status:'success',total_links:1,new_links:0,finished_at:'2026-11-10T00:00:00Z'}})});
+vm.runInContext(fs.readFileSync('sitemap_monitor/static/popliqo-card.js','utf8'),ctx);
+(async()=>{await new Promise(r=>setTimeout(r,0));assert.match(card.innerHTML,/data-action="view-templates"/);
+ await card.handlers.click({target:{closest:()=>({dataset:{action:'view-templates'}})}});
+ assert(dialog);assert.match(controls['[data-template-list]'].innerHTML,/Example Effect/);
+ assert.match(controls['[data-template-list]'].innerHTML,/https:\/\/popliqo.com\/template\/example-effect/);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
     result = subprocess.run(['node', '-e', script], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, encoding='utf-8')

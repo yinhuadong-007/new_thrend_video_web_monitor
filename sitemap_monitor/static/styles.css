@@ -24,6 +24,16 @@
 .popliqo-card .popliqo-message { color:var(--muted); font-size:.75rem; overflow-wrap:anywhere; margin:6px 0 0; }
 .popliqo-card .popliqo-message.error { color:#ffbaba; }
 .popliqo-card .popliqo-refresh { padding:7px 10px; font-size:.76rem; }
+.popliqo-actions { display:flex; gap:7px; flex-wrap:wrap; }
+.popliqo-template-dialog { width:min(900px, 94vw); max-height:86vh; overflow:auto; border:1px solid var(--line); border-radius:14px; padding:20px; background:var(--card); color:var(--text); }
+.popliqo-template-dialog::backdrop { background:#0f172ab8; }
+.popliqo-search { display:grid; gap:6px; margin:12px 0; color:var(--muted); font-size:.82rem; }
+.popliqo-search input { width:100%; padding:9px 11px; border:1px solid var(--line); border-radius:8px; background:#121722; color:var(--text); font:inherit; }
+.popliqo-template-list { display:grid; gap:8px; }
+.popliqo-template-item { padding:10px 12px; border:1px solid var(--line); border-radius:9px; background:#121722; overflow-wrap:anywhere; }
+.popliqo-template-row { display:flex; gap:8px; align-items:center; justify-content:space-between; }
+.popliqo-template-item a { display:block; color:#a9c7ff; margin-top:6px; font-size:.8rem; }
+.popliqo-template-meta,.popliqo-template-item p { color:var(--muted); margin:6px 0 0; font-size:.75rem; }
 @media (max-width:800px) { .site-header { grid-template-columns:1fr; } .popliqo-card { width:min(100%, 360px); } }
 .traffic-job-status { margin:12px 0 0; padding:10px 12px; border-radius:8px; background:#1e3b24; color:#d9ffc3; overflow-wrap:anywhere; }
 .traffic-job-status.error { background:#48252b; color:#ffd8d8; }

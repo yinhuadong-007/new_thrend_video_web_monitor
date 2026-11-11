@@ -230,6 +230,18 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
         result = monitor.refresh_popliqo_reference()
         return jsonify(result), 200 if result['status'] == 'success' else 502
 
+    @app.get('/api/popliqo-card/templates')
+    def popliqo_card_templates():
+        with monitor._connection() as connection:
+            crawl = connection.execute("SELECT id,finished_at,total_links FROM popliqo_reference_crawls WHERE status='success' ORDER BY id DESC LIMIT 1").fetchone()
+            if crawl is None:
+                return jsonify({'crawl_id': None, 'finished_at': None, 'items': []})
+            rows = connection.execute("""SELECT kind,slug,url,keyword_name,status,label,analysis_note,
+                    first_appeared_at,discovered_at,sitemap_lastmod
+                FROM popliqo_reference_templates WHERE last_seen_crawl_id=?
+                ORDER BY discovered_at DESC,kind,slug""", (crawl['id'],)).fetchall()
+        return jsonify({'crawl_id': crawl['id'], 'finished_at': crawl['finished_at'], 'items': [dict(row) for row in rows]})
+
     @app.route('/api/popliqo-card/traffic-image', methods=['GET', 'POST'])
     def popliqo_card_image():
         if request.method == 'GET':
