@@ -8,6 +8,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit, parse_qs
+from .traffic_image import normalize_image
 
 PLATFORMS = ('tiktok', 'instagram')
 SAMPLE_SIZE = 10
@@ -45,6 +46,34 @@ def record_capture(path, research_id, platform, query, screenshot, status, detai
             status=excluded.status,detail=excluded.detail,sample_count=NULL,matching_count=NULL,score=NULL,note=NULL
             WHERE excluded.status != 'failed' OR social_research.screenshot IS NULL''',
             (research_id, platform, query, screenshot, datetime.now(timezone.utc).isoformat(), status, detail))
+
+
+def save_pasted_screenshot(path, research_id, platform, content):
+    if platform not in PLATFORMS:
+        raise ValueError('不支持的平台')
+    image = normalize_image(content)
+    initialize(path)
+    directory = Path(path).resolve().parent / 'social-screenshots'
+    directory.mkdir(parents=True, exist_ok=True)
+    name = uuid.uuid4().hex + '.png'
+    target = directory / name
+    try:
+        with closing(sqlite3.connect(path, timeout=120)) as db, db:
+            item = db.execute('SELECT keyword_name FROM keyword_research WHERE id=?', (research_id,)).fetchone()
+            if item is None:
+                raise LookupError('关键词不存在')
+            keyword = item[0]
+            query = keyword if platform == 'tiktok' else '#' + ''.join(keyword.split()).lstrip('#')
+            target.write_bytes(image)
+            db.execute('''INSERT INTO social_research(research_id,platform,query,screenshot,captured_at,status,detail)
+                VALUES (?,?,?,?,?,'captured','手动粘贴截图') ON CONFLICT(research_id,platform) DO UPDATE SET
+                query=excluded.query,screenshot=excluded.screenshot,captured_at=excluded.captured_at,
+                status=excluded.status,detail=excluded.detail,sample_count=NULL,matching_count=NULL,score=NULL,note=NULL''',
+                (research_id, platform, query, name, datetime.now(timezone.utc).isoformat()))
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
+    return get_results(path, research_id)
 
 
 def delete_screenshot(path, research_id, platform, screenshot):

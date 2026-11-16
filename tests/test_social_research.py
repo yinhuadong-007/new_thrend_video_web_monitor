@@ -1,6 +1,30 @@
 from sitemap_monitor import social_research
 
 
+def test_paste_screenshot_replaces_only_selected_platform(tmp_path):
+    import io
+    from PIL import Image
+    from sitemap_monitor.web import create_app
+    from sitemap_monitor.keyword_research import create_social_pending
+    db = tmp_path / 'paste.db'
+    app = create_app(db)
+    item = create_social_pending(db, 'Cat')
+    social_research.save_manual_scores(db, item, {'tiktok': 70, 'instagram': 80})
+    picture = io.BytesIO()
+    Image.new('RGB', (2, 2), 'red').save(picture, format='PNG')
+    client = app.test_client()
+    url = f'/api/keyword-research/{item}/social/tiktok/screenshot'
+    response = client.post(url, data={'image': (io.BytesIO(picture.getvalue()), 'paste.png')})
+    assert response.status_code == 200
+    platform = response.json['platforms']['tiktok']
+    assert platform['status'] == 'captured' and platform['score'] is None
+    assert response.json['platforms']['instagram']['score'] == 80
+    assert client.get('/social-screenshots/' + platform['screenshot']).status_code == 200
+    assert client.post(url, data={'image': (io.BytesIO(b'not an image'), 'bad.png')}).status_code == 400
+    assert social_research.get_results(db, item)['platforms']['tiktok']['screenshot'] == platform['screenshot']
+    assert client.post('/api/keyword-research/99999/social/instagram/screenshot', data={'image': (io.BytesIO(picture.getvalue()), 'paste.png')}).status_code == 404
+
+
 def test_save_both_manual_scores_is_atomic_and_supports_single_platform(tmp_path):
     from sitemap_monitor.web import create_app
     from sitemap_monitor.keyword_research import create_social_pending

@@ -168,6 +168,19 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
         except ValueError as exc:
             return jsonify({'error': str(exc)}), 400
 
+    @app.post('/api/keyword-research/<int:research_id>/social/<platform>/screenshot')
+    def paste_social_screenshot(research_id, platform):
+        try:
+            upload = request.files.get('image')
+            if upload is None:
+                raise ValueError('请选择图片')
+            return jsonify(social_research.save_pasted_screenshot(monitor.database_path, research_id, platform,
+                upload.stream.read(traffic_image.MAX_BYTES + 1)))
+        except LookupError as exc:
+            return jsonify({'error': str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+
     @app.delete('/api/keyword-research/<int:research_id>/social/<platform>')
     def delete_social_screenshot(research_id, platform):
         try:
