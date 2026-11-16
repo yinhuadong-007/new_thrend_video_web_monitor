@@ -1,6 +1,23 @@
 from sitemap_monitor import social_research
 
 
+def test_save_both_manual_scores_is_atomic_and_supports_single_platform(tmp_path):
+    from sitemap_monitor.web import create_app
+    from sitemap_monitor.keyword_research import create_social_pending
+    db = tmp_path / 'both.db'
+    app = create_app(db)
+    item = create_social_pending(db, 'Cat')
+    client = app.test_client()
+    endpoint = f'/api/keyword-research/{item}/social/scores'
+    result = client.put(endpoint, json={'scores': {'tiktok': 70, 'instagram': 90}})
+    assert result.status_code == 200 and result.json['total'] == 160
+    assert client.put(endpoint, json={'scores': {'tiktok': 30, 'instagram': 101}}).status_code == 400
+    assert social_research.get_results(db, item)['total'] == 160
+    result = client.put(endpoint, json={'scores': {'instagram': 0}})
+    assert result.json['total'] == 70
+    assert client.put(endpoint, json={'scores': {}}).status_code == 400
+
+
 def test_manual_platform_scores_are_independent_and_validated(tmp_path):
     from sitemap_monitor.web import create_app
     from sitemap_monitor.keyword_research import create_social_pending

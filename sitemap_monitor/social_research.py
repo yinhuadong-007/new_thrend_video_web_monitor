@@ -76,7 +76,12 @@ def get_results(path, research_id):
 
 
 def save_manual_score(path, research_id, platform, score):
-    if platform not in PLATFORMS or type(score) is not int or not 0 <= score <= 100:
+    return save_manual_scores(path, research_id, {platform: score})
+
+
+def save_manual_scores(path, research_id, scores):
+    if (not isinstance(scores, dict) or not scores or set(scores) - set(PLATFORMS)
+            or any(type(score) is not int or not 0 <= score <= 100 for score in scores.values())):
         raise ValueError('平台分数必须是 0 到 100 的整数')
     initialize(path)
     with closing(sqlite3.connect(path, timeout=120)) as db, db:
@@ -84,11 +89,12 @@ def save_manual_score(path, research_id, platform, score):
         if item is None:
             raise LookupError('关键词不存在')
         name = item[0]
-        query = name if platform == 'tiktok' else '#' + ''.join(name.split()).lstrip('#')
-        db.execute('''INSERT INTO social_research(research_id,platform,query,status,score,note)
-            VALUES (?,?,?,'manual',?,'手动修改') ON CONFLICT(research_id,platform) DO UPDATE SET
-            status='manual',score=excluded.score,note='手动修改',sample_count=NULL,matching_count=NULL''',
-            (research_id, platform, query, score))
+        for platform, score in scores.items():
+            query = name if platform == 'tiktok' else '#' + ''.join(name.split()).lstrip('#')
+            db.execute('''INSERT INTO social_research(research_id,platform,query,status,score,note)
+                VALUES (?,?,?,'manual',?,'手动修改') ON CONFLICT(research_id,platform) DO UPDATE SET
+                status='manual',score=excluded.score,note='手动修改',sample_count=NULL,matching_count=NULL''',
+                (research_id, platform, query, score))
     return get_results(path, research_id)
 
 
