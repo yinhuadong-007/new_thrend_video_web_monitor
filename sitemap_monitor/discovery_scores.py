@@ -154,10 +154,6 @@ def refresh(monitor, values=None):
             item['score'] = (sum(complete[0][x] for x in social_research.PLATFORMS) / 20) if len(complete) == 1 else None
             rows.append(item)
         site_scores = calculate(rows, start.isoformat(), now.isoformat(), p)
-        scored_sites = [value for value in site_scores.values() if value['classified']]
-        for item in scored_sites:
-            item['rank'] = 1 + sum(other['points'] > item['points'] for other in scored_sites)
-            item['rank_tied'] = sum(other['points'] == item['points'] for other in scored_sites) > 1
         for site in db.execute('SELECT id, created_at FROM sites'):
             if site['id'] in site_scores:
                 created = parse(site['created_at'])
@@ -166,11 +162,24 @@ def refresh(monitor, values=None):
                       parameters=p, version=1, sites=site_scores)
         db.execute('CREATE TABLE IF NOT EXISTS discovery_score_snapshot (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL)')
         db.execute('INSERT OR REPLACE INTO discovery_score_snapshot VALUES (1, ?)', (json.dumps(result, ensure_ascii=False),))
-    return result
+    return visible_snapshot(monitor, result)
+
+
+def visible_snapshot(monitor, result):
+    if result is None:
+        return None
+    enabled = {str(site['id']) for site in monitor.list_sites() if site['enabled']}
+    sites = {str(site_id): dict(value) for site_id, value in result['sites'].items() if str(site_id) in enabled}
+    scored_sites = [value for value in sites.values() if value['classified']]
+    for item in scored_sites:
+        item['rank'] = 1 + sum(other['points'] > item['points'] for other in scored_sites)
+        item['rank_tied'] = sum(other['points'] == item['points'] for other in scored_sites) > 1
+    return {**result, 'sites': sites}
 
 
 def snapshot(monitor):
     with closing(monitor._connection()) as db, db:
         db.execute('CREATE TABLE IF NOT EXISTS discovery_score_snapshot (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL)')
         row = db.execute('SELECT data FROM discovery_score_snapshot WHERE id=1').fetchone()
-        return json.loads(row[0]) if row else None
+        result = json.loads(row[0]) if row else None
+    return visible_snapshot(monitor, result)

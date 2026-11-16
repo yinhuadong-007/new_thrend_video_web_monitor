@@ -17,7 +17,7 @@ function metricValue(score, key) {
 
 function renderComparison() {
   const key = metricSelect.value;
-  const data = comparisonSites.map(site => ({site, score: comparisonSnapshot?.sites?.[site.id], value: metricValue(comparisonSnapshot?.sites?.[site.id], key)}));
+  const data = comparisonSites.filter(site => site.enabled).map(site => ({site, score: comparisonSnapshot?.sites?.[site.id], value: metricValue(comparisonSnapshot?.sites?.[site.id], key)}));
   data.sort((a, b) => a.value === null ? (b.value === null ? 0 : 1) : b.value === null ? -1 : b.value - a.value);
   const values = data.map(row => row.value).filter(value => value !== null);
   const maximum = Math.max(0, ...values), minimum = Math.min(0, ...values);
@@ -30,7 +30,7 @@ function renderComparison() {
     const caution = score && (score.pending_review || score.pending_score) ? ' · 数据不完整' : '';
     return `<tr><th scope="row">${escapeText(site.name)}${site.enabled ? '' : '（已停用）'}${caution}</th><td><div class="comparison-track" aria-hidden="true"><span class="comparison-zero" style="left:${zero}%"></span><span class="comparison-bar ${value < 0 ? 'negative' : ''}" style="left:${left}%;width:${width}%"></span></div></td><td>${escapeText(text)}</td></tr>`;
   }).join('');
-  comparisonStatus.textContent = !comparisonSnapshot ? '尚未计算评分，请回到站点监控点击“手动刷新发现能力分数”。' : !data.length ? '暂无监控网站。' : !values.length ? '该指标暂无数据。' : `${metricSelect.selectedOptions[0].textContent} · ${values.length} 个网站有数据`;
+  comparisonStatus.textContent = !comparisonSnapshot ? '尚未计算评分，请回到站点监控点击“手动刷新发现能力分数”。' : !data.length ? '暂无启用的监控网站。' : !values.length ? '该指标暂无数据。' : `${metricSelect.selectedOptions[0].textContent} · ${values.length} 个网站有数据`;
 }
 
 async function initializeComparison() {

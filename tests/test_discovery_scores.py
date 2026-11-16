@@ -44,6 +44,27 @@ def test_comparison_has_own_route_and_metric_selector(tmp_path):
     assert '/site-score-comparison' in client.get('/').text
 
 
+def test_snapshot_ranking_tracks_enabled_status_without_refresh(tmp_path):
+    import json
+    from sitemap_monitor.web import create_app
+    app = create_app(tmp_path / 'ranking.db')
+    monitor = app.config['MONITOR']
+    first = monitor.list_sites()[0]['id']
+    second = monitor.create_site('Other', 'https://other.test/sitemap.xml')['id']
+    client = app.test_client()
+    client.get('/api/discovery-scores')
+    data = {'sites': {str(first): {'points': 2, 'classified': 1}, str(second): {'points': 4, 'classified': 1}}}
+    with monitor._connection() as db:
+        db.execute('INSERT INTO discovery_score_snapshot VALUES (1, ?)', (json.dumps(data),))
+    assert client.get('/api/discovery-scores').json['sites'][str(first)]['rank'] == 2
+    client.patch(f'/api/sites/{second}', json={'enabled': False})
+    scores = client.get('/api/discovery-scores').json['sites']
+    assert str(second) not in scores
+    assert scores[str(first)]['rank'] == 1
+    client.patch(f'/api/sites/{second}', json={'enabled': True})
+    assert client.get('/api/discovery-scores').json['sites'][str(first)]['rank'] == 2
+
+
 def test_earlier_unknown_history_blocks_time_reward_and_negative_scores():
     rows = [
         dict(site_id=1, keyword='A', first='2026-01-02T00:00:00+00:00', score=7, verified=True),
