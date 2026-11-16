@@ -18,6 +18,8 @@ const site = {id:1,name:'Example',sitemap_url:'https://sub.example.com:8443/site
 const context = vm.createContext({document, URL, window:{confirm:()=>true}, setTimeout, Intl, Date, console,
  navigator:{clipboard:{writeText:async text=>{copied=text;}}},
  fetch:async url=>({ok:true,json:async()=>url === '/api/sites' ? [site] : []})});
+document.querySelector('#site-sort').value = 'manual';
+vm.runInContext(fs.readFileSync('sitemap_monitor/static/site-card-sort.js','utf8'), context);
 vm.runInContext(fs.readFileSync('sitemap_monitor/static/app.js','utf8'), context);
 (async()=>{
  await new Promise(resolve=>setTimeout(resolve,0));

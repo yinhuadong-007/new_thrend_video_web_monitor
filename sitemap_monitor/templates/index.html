@@ -33,6 +33,7 @@
         <label>Sitemap URL<input id="site-sitemap-url" name="sitemap_url" type="url" required placeholder="https://example.com/sitemap.xml"></label>
         <div class="form-actions"><button id="site-save-button" type="submit">添加网站</button><button id="site-cancel-button" class="secondary hidden" type="button">取消编辑</button></div>
       </form>
+      <div class="site-sort-controls"><label for="site-sort">卡片排序</label> <select id="site-sort"><option value="manual">手动排序</option><option value="points">发现能力排名</option><option value="valid_ratio">有效比例</option></select><span class="muted">按指标排序时，切回手动排序可调整卡片位置。</span></div>
       <div id="site-cards" class="site-cards" aria-label="已配置网站"></div>
     </section>
     <section class="hero card">
@@ -64,6 +65,7 @@
       </section>
     </section>
   </main>
+  <script src="{{ url_for('static', filename='site-card-sort.js') }}"></script>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
   <script src="{{ url_for('static', filename='popliqo-card.js') }}"></script>
 </body>

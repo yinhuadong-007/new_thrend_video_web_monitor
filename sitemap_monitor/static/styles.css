@@ -46,6 +46,7 @@
 .secondary { background:#2a354a; color:var(--text); }
 .danger-button { background:#4b2930; color:#ffe0e0; }
 .site-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; }
+.site-sort-controls { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:14px 0; }
 .site-card { min-width:0; border:1px solid var(--line); border-radius:13px; background:#121722; padding:16px; }
 .discovery-score { margin:10px 0; padding:10px; border:1px solid var(--line); border-radius:8px; line-height:1.7; font-size:.88rem; }
 .discovery-detail { border-bottom:1px solid #444; padding:12px 0; overflow-wrap:anywhere; }

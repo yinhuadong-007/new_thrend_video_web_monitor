@@ -9,6 +9,7 @@ const siteSitemapUrl = document.querySelector('#site-sitemap-url');
 const siteSaveButton = document.querySelector('#site-save-button');
 const siteCancelButton = document.querySelector('#site-cancel-button');
 const siteCards = document.querySelector('#site-cards');
+const siteSort = document.querySelector('#site-sort');
 const notice = document.querySelector('#notice');
 const historyList = document.querySelector('#history-list');
 const rows = document.querySelector('#result-rows');
@@ -130,7 +131,8 @@ function renderSiteCards(items) {
     siteCards.innerHTML = '<p class="muted">还没有配置网站，请先填写上方表单。</p>';
     return;
   }
-  siteCards.innerHTML = items.map(site => {
+  const manualOrder = siteSort.value === 'manual';
+  siteCards.innerHTML = sortSiteCards(items, discoveryScores?.sites, siteSort.value).map(site => {
     const latest = (siteHistories.get(site.id) || [])[0];
     const status = !latest ? '尚未抓取' : latest.status === 'failed' ? '失败' : latest.is_baseline ? '基线已建立' : '成功';
     const counts = latest ? `URL ${latest.total_urls} · 新增 ${latest.new_urls}` : '暂无数据';
@@ -138,8 +140,8 @@ function renderSiteCards(items) {
     const busy = crawlingAll || crawlingSiteId === site.id;
     const score = discoveryScores?.sites?.[site.id];
     const metrics = !site.enabled ? '' : !discoveryScores ? '<p class="muted">发现能力：尚未计算</p>' : !score ? '<p class="muted">发现能力：暂无评分记录</p>' : `<div class="discovery-score"><strong>发现能力积分：${score.classified ? scoreNumber(score.points) : '暂无评分'}</strong>${score.classified ? ` · ${score.rank_tied ? '分数相同' : `第 ${score.rank} 名`}` : ''}${score.pending_review || score.pending_score ? ' · 积分不完整' : ''}<br>有效加分 ${scoreNumber(score.bonus)} · 低质量扣分 ${scoreNumber(score.deduction)}<br>有效 ${score.valid} · 低质量 ${score.low} · 已分类 ${score.classified}/${score.candidates}<br>实际均分 ${scoreNumber(score.mean)} · 调整后 ${scoreNumber(score.adjusted_mean)}（${score.scored} 项实测）<br>有效比例 ${scorePercent(score.valid_ratio)} · 低质量比例 ${scorePercent(score.low_ratio)}<br>分类覆盖率 ${scorePercent(score.candidates ? score.classified / score.candidates : null)} · 监控 ${score.monitor_days == null ? '未知' : scoreNumber(score.monitor_days) + ' 天'}<br>待评分 ${score.pending_score} · 待核查 ${score.pending_review}<br><button type="button" class="secondary" data-action="discovery-details">查看评分明细</button></div>`;
-    return `<article class="site-card ${site.id === selectedSiteId ? 'selected' : ''} ${site.enabled ? '' : 'disabled'}" data-site-id="${site.id}" draggable="${!busy && !reorderingSites}">
-      <div class="site-card-top"><div class="site-title"><button type="button" class="drag-handle" data-drag-handle aria-label="拖动排序 ${escapeHtml(site.name)}" title="拖动排序">⠿</button><h3>${escapeHtml(site.name)}</h3></div><span class="site-status">${site.enabled ? status : '已停用'}</span></div>
+    return `<article class="site-card ${site.id === selectedSiteId ? 'selected' : ''} ${site.enabled ? '' : 'disabled'}" data-site-id="${site.id}" draggable="${manualOrder && !busy && !reorderingSites}">
+      <div class="site-card-top"><div class="site-title"><button type="button" class="drag-handle" data-drag-handle aria-label="拖动排序 ${escapeHtml(site.name)}" title="拖动排序" ${manualOrder ? '' : 'disabled'}>⠿</button><h3>${escapeHtml(site.name)}</h3></div><span class="site-status">${site.enabled ? status : '已停用'}</span></div>
       <div class="site-url-row"><p class="site-url" title="${escapeHtml(site.sitemap_url)}">${escapeHtml(site.sitemap_url)}</p><button type="button" class="copy-domain" data-action="copy-domain" aria-label="复制 ${escapeHtml(site.name)} 的域名" title="复制域名"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="11" height="12" rx="2"></rect><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2"></path></svg></button></div>
       <p class="site-counts">${counts}</p>${error}${metrics}
       <div class="traffic-image-area">
@@ -151,8 +153,8 @@ function renderSiteCards(items) {
         <button type="button" data-action="crawl" ${!site.enabled || busy ? 'disabled' : ''}>${busy ? '抓取中…' : '抓取'}</button>
         <button type="button" class="secondary" data-action="edit">编辑</button>
         <button type="button" class="secondary" data-action="toggle">${site.enabled ? '停用' : '启用'}</button>
-        <button type="button" class="secondary card-move" data-action="move-up" ${sites.indexOf(site) === 0 || busy ? 'disabled' : ''}>上移</button>
-        <button type="button" class="secondary card-move" data-action="move-down" ${sites.indexOf(site) === sites.length - 1 || busy ? 'disabled' : ''}>下移</button>
+        <button type="button" class="secondary card-move" data-action="move-up" ${!manualOrder || sites.indexOf(site) === 0 || busy ? 'disabled' : ''}>上移</button>
+        <button type="button" class="secondary card-move" data-action="move-down" ${!manualOrder || sites.indexOf(site) === sites.length - 1 || busy ? 'disabled' : ''}>下移</button>
         <button type="button" class="danger-button" data-action="delete">删除</button>
       </div>
     </article>`;
@@ -541,7 +543,7 @@ siteCards.addEventListener('paste', async event => {
 siteCards.addEventListener('dragstart', event => {
   const card = event.target.closest('[data-site-id]');
   const interactiveButton = event.target.closest('button');
-  if (!card || reorderingSites || (interactiveButton && !interactiveButton.hasAttribute('data-drag-handle'))) {
+  if (siteSort.value !== 'manual' || !card || reorderingSites || (interactiveButton && !interactiveButton.hasAttribute('data-drag-handle'))) {
     event.preventDefault();
     return;
   }
@@ -550,6 +552,7 @@ siteCards.addEventListener('dragstart', event => {
   event.dataTransfer.effectAllowed = 'move';
   event.dataTransfer.setData('text/plain', String(draggingSiteId));
 });
+siteSort.addEventListener('change', () => renderSiteCards(sites));
 siteCards.addEventListener('dragover', event => {
   if (draggingSiteId !== null) event.preventDefault();
 });
