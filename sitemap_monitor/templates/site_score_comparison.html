@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>网站数据对比</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+  <main class="shell">
+    <header class="site-header"><div class="header-primary">
+      <p class="eyebrow">SITE COMPARISON</p><h1>网站数据对比</h1>
+      <p class="intro">选择一项指标，比较各监控网站的数据。</p>
+      <nav class="page-nav" aria-label="页面导航">
+        <a href="/">站点监控</a><a href="/site-score-comparison" aria-current="page">网站数据对比</a>
+        <a href="/template-updates">模板更新结果</a><a href="/template-reports">历史模板报告（归档）</a><a href="/keyword-research">关键词趋势分析</a>
+      </nav>
+    </div></header>
+    <section class="card comparison-card">
+      <div class="section-heading"><div><h2>网站指标对比</h2><p id="comparison-time" class="muted">正在加载数据…</p></div>
+        <label for="comparison-metric">对比指标
+          <select id="comparison-metric">
+            <option value="points">发现能力积分</option><option value="bonus">有效发现总加分</option><option value="deduction">低质量总扣分</option>
+            <option value="valid">有效发现数量</option><option value="low">低质量数量</option><option value="scored">实测评分数量</option><option value="classified">已分类数量</option><option value="candidates">候选关键词数量</option>
+            <option value="mean">实际相似度均分</option><option value="adjusted_mean">调整后相似度均分</option>
+            <option value="valid_ratio">有效发现比例</option><option value="low_ratio">低质量比例</option><option value="coverage">分类覆盖率</option>
+            <option value="pending_score">待评分数量</option><option value="pending_review">待核查数量</option><option value="monitor_days">监控时长（天）</option>
+          </select>
+        </label>
+      </div>
+      <p class="muted">数据来自最近一次评分刷新。积分可能因待评分、待核查或监控条件不同而变化；暂无数据不会按零计算。</p>
+      <p id="comparison-status" role="status" aria-live="polite"></p>
+      <div class="comparison-table-wrap"><table class="comparison-table"><caption class="sr-only">各网站所选指标的柱状对比及数值</caption><thead><tr><th scope="col">网站</th><th scope="col">对比</th><th scope="col">数值</th></tr></thead><tbody id="comparison-rows"></tbody></table></div>
+    </section>
+  </main>
+  <script src="{{ url_for('static', filename='site-score-comparison.js') }}"></script>
+</body>
+</html>

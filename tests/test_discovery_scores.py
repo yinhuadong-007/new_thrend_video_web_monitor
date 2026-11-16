@@ -34,6 +34,16 @@ def test_refresh_endpoint_persists_parameters_and_empty_result(tmp_path):
     assert client.post('/api/discovery-scores', json={'parameters': {'decay_days': 0}}).status_code == 400
 
 
+def test_comparison_has_own_route_and_metric_selector(tmp_path):
+    from sitemap_monitor.web import create_app
+    client = create_app(tmp_path / 'chart.db').test_client()
+    response = client.get('/site-score-comparison')
+    assert response.status_code == 200
+    assert 'comparison-metric' in response.text
+    assert 'site-score-comparison.js' in response.text
+    assert '/site-score-comparison' in client.get('/').text
+
+
 def test_earlier_unknown_history_blocks_time_reward_and_negative_scores():
     rows = [
         dict(site_id=1, keyword='A', first='2026-01-02T00:00:00+00:00', score=7, verified=True),

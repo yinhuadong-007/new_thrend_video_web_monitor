@@ -52,6 +52,10 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
     def template_updates_page():
         return render_template("template_updates.html")
 
+    @app.get("/site-score-comparison")
+    def site_score_comparison_page():
+        return render_template("site_score_comparison.html")
+
     @app.get("/template-reports")
     def template_reports_page():
         return render_template("template_reports.html")
