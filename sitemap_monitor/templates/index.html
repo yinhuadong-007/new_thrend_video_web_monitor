@@ -24,6 +24,8 @@
     </header>
     <section class="card site-management">
       <div class="section-heading"><div><h2>监控网站</h2><p class="muted">填写网站名称和完整的 Sitemap URL。</p></div><div class="section-actions"><button id="capture-missing-traffic-button" type="button" class="secondary">获取缺少的截图</button><button id="capture-all-traffic-button" type="button" class="secondary">获取全部流量截图</button><button id="crawl-all-button" type="button">抓取全部启用网站</button></div></div>
+      <div class="section-actions"><button id="refresh-discovery-scores" type="button" class="secondary">手动刷新发现能力分数</button><button id="discovery-settings" type="button" class="secondary">评分参数</button><span id="discovery-score-time" class="muted">尚未计算</span></div>
+      <p class="muted">分数反映发现线索的表现；首次抓取时间和评分覆盖不足时，结果可能变化。</p>
       <p id="traffic-job-status" class="traffic-job-status hidden" role="status" aria-live="polite"></p>
       <form id="site-form" class="site-form">
         <label>网站名称<input id="site-name" name="name" required maxlength="120" placeholder="例如：Genematic"></label>

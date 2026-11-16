@@ -36,6 +36,44 @@ let trafficPollTimer = null;
 let trafficImageVersion = Date.now();
 let detailRequestSequence = 0;
 let historyRequestSequence = 0;
+let discoveryScores = null;
+const scoreRefresh = document.querySelector('#refresh-discovery-scores');
+const scoreTime = document.querySelector('#discovery-score-time');
+const scoreNumber = value => value == null ? '暂无评分' : Number(value).toFixed(2);
+const scorePercent = value => value == null ? '暂无数据' : `${(value * 100).toFixed(1)}%`;
+
+async function loadDiscoveryScores(method = 'GET', parameters = null) {
+  discoveryScores = await requestJson('/api/discovery-scores', method === 'GET' ? undefined : {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(parameters ? {parameters} : {})
+  });
+  scoreTime.textContent = discoveryScores ? `计算时间：${displayTime(discoveryScores.calculated_at)} · 最近 ${discoveryScores.parameters.window_days} 天` : '尚未计算';
+  renderSiteCards(sites);
+}
+
+scoreRefresh.addEventListener('click', async () => {
+  scoreRefresh.disabled = true;
+  try { await loadDiscoveryScores('POST'); showNotice('发现能力分数已刷新。'); }
+  catch (error) { showNotice(error.message, true); }
+  finally { scoreRefresh.disabled = false; }
+});
+
+document.querySelector('#discovery-settings').addEventListener('click', async () => {
+  const names = {window_days:'统计窗口（天）', valid_threshold:'有效相似度门槛', low_threshold:'低质量门槛', high:'最高积分', low:'最低积分', penalty:'低质量扣分', grace_hours:'并列时间（小时）', decay_days:'衰减周期（天）', prior_count:'参考关键词数量', prior_score:'参考分数'};
+  const defaults = {window_days:30, valid_threshold:7, low_threshold:4, high:3, low:1, penalty:1, grace_hours:24, decay_days:6, prior_count:5, prior_score:6};
+  const params = discoveryScores?.parameters || defaults;
+  const dialog = document.createElement('dialog');
+  dialog.innerHTML = `<form method="dialog"><h3>发现能力评分参数</h3>${Object.entries(names).map(([key,label]) => `<label>${label} <input name="${key}" type="number" step="any" value="${escapeHtml(params[key])}" required></label><br>`).join('')}<p><button value="cancel" formnovalidate>取消</button> <button value="save">保存并刷新</button></p></form>`;
+  document.body.appendChild(dialog);
+  dialog.addEventListener('close', async () => {
+    if (dialog.returnValue === 'save') {
+      const values = Object.fromEntries(Object.keys(names).map(key => [key, Number(dialog.querySelector(`[name="${key}"]`).value)]));
+      try { await loadDiscoveryScores('POST', values); showNotice('评分参数已保存并重新计算。'); }
+      catch (error) { showNotice(error.message, true); }
+    }
+    dialog.remove();
+  });
+  dialog.showModal();
+});
 
 const displayTime = value => value ? new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '尚未抓取';
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -98,10 +136,12 @@ function renderSiteCards(items) {
     const counts = latest ? `URL ${latest.total_urls} · 新增 ${latest.new_urls}` : '暂无数据';
     const error = latest?.status === 'failed' ? `<p class="site-error">${escapeHtml(latest.error_message || '抓取失败。')}</p>` : '';
     const busy = crawlingAll || crawlingSiteId === site.id;
+    const score = discoveryScores?.sites?.[site.id];
+    const metrics = !discoveryScores ? '<p class="muted">发现能力：尚未计算</p>' : !score ? '<p class="muted">发现能力：暂无评分记录</p>' : `<div class="discovery-score"><strong>发现能力积分：${score.classified ? scoreNumber(score.points) : '暂无评分'}</strong>${score.classified ? ` · ${score.rank_tied ? '分数相同' : `第 ${score.rank} 名`}` : ''}${score.pending_review || score.pending_score ? ' · 积分不完整' : ''}<br>有效加分 ${scoreNumber(score.bonus)} · 低质量扣分 ${scoreNumber(score.deduction)}<br>有效 ${score.valid} · 低质量 ${score.low} · 已分类 ${score.classified}/${score.candidates}<br>实际均分 ${scoreNumber(score.mean)} · 调整后 ${scoreNumber(score.adjusted_mean)}（${score.scored} 项实测）<br>有效比例 ${scorePercent(score.valid_ratio)} · 低质量比例 ${scorePercent(score.low_ratio)}<br>分类覆盖率 ${scorePercent(score.candidates ? score.classified / score.candidates : null)} · 监控 ${score.monitor_days == null ? '未知' : scoreNumber(score.monitor_days) + ' 天'}<br>待评分 ${score.pending_score} · 待核查 ${score.pending_review}<br><button type="button" class="secondary" data-action="discovery-details">查看评分明细</button></div>`;
     return `<article class="site-card ${site.id === selectedSiteId ? 'selected' : ''} ${site.enabled ? '' : 'disabled'}" data-site-id="${site.id}" draggable="${!busy && !reorderingSites}">
       <div class="site-card-top"><div class="site-title"><button type="button" class="drag-handle" data-drag-handle aria-label="拖动排序 ${escapeHtml(site.name)}" title="拖动排序">⠿</button><h3>${escapeHtml(site.name)}</h3></div><span class="site-status">${site.enabled ? status : '已停用'}</span></div>
       <div class="site-url-row"><p class="site-url" title="${escapeHtml(site.sitemap_url)}">${escapeHtml(site.sitemap_url)}</p><button type="button" class="copy-domain" data-action="copy-domain" aria-label="复制 ${escapeHtml(site.name)} 的域名" title="复制域名"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="11" height="12" rx="2"></rect><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2"></path></svg></button></div>
-      <p class="site-counts">${counts}</p>${error}
+      <p class="site-counts">${counts}</p>${error}${metrics}
       <div class="traffic-image-area">
         ${site.has_traffic_image ? `<button type="button" class="traffic-thumbnail" data-action="preview-traffic" aria-label="查看 ${escapeHtml(site.name)} 流量大图"><img src="/api/sites/${site.id}/traffic-image?v=${trafficImageVersion}" alt="${escapeHtml(site.name)} 流量趋势缩略图"></button>` : `<button type="button" class="traffic-placeholder" data-paste-traffic aria-label="${escapeHtml(site.name)} 暂无流量图，点击后按 Ctrl+V 粘贴图片">暂无流量图<br>点击后按 Ctrl+V 粘贴</button>`}
         <div class="traffic-image-actions"><button type="button" class="secondary" data-action="upload-traffic" ${capturingAllTraffic ? 'disabled' : ''}>上传图片</button><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-upload-traffic hidden><button type="button" class="secondary" data-action="capture-traffic" ${capturingAllTraffic || capturingTrafficId !== null ? 'disabled' : ''}>${capturingTrafficId === site.id ? '获取中…' : '一键获取'}</button></div>
@@ -392,6 +432,14 @@ siteCards.addEventListener('click', async event => {
   const site = sites.find(item => item.id === siteId);
   if (!site) return;
   try {
+    if (action.dataset.action === 'discovery-details') {
+      const data = discoveryScores?.sites?.[siteId];
+      if (!data) return;
+      const dialog = document.createElement('dialog');
+      dialog.innerHTML = `<h3>${escapeHtml(site.name)} · 评分明细</h3><p>统计窗口：${escapeHtml(discoveryScores.window_start)} 至 ${escapeHtml(discoveryScores.window_end)}</p><p>参数版本 ${discoveryScores.version} · 计算时间 ${escapeHtml(discoveryScores.calculated_at)}</p>${data.details.map(d => `<div class="discovery-detail"><strong>${escapeHtml(d.keyword)}</strong> · ${escapeHtml(d.status)}${d.in_popliqo ? ' · Popliqo 已有关键词（按有效发现计）' : ''} · 相似度 ${scoreNumber(d.score)} · 积分 ${d.points == null ? '待确认' : scoreNumber(d.points)}<br>本站首次 ${escapeHtml(d.first || '未知')} · 跨站最早 ${escapeHtml(d.earliest || '未知')} · 时间差 ${d.delay_hours == null ? '未知' : scoreNumber(d.delay_hours) + ' 小时'}<br>归并及身份：${d.verified ? '已核实' : '待核查'} · ${escapeHtml(d.reason || '')}<br>${d.urls.map(url => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a>`).join('<br>')}</div>`).join('')}<button type="button">关闭</button>`;
+      document.body.appendChild(dialog); dialog.querySelector('button').addEventListener('click', () => dialog.close());
+      dialog.addEventListener('close', () => dialog.remove()); dialog.showModal();
+    }
     if (action.dataset.action === 'copy-domain') {
       if (!navigator.clipboard?.writeText) throw new Error('当前浏览器无法复制，请手动复制域名。');
       const domain = new URL(site.sitemap_url).hostname;
@@ -530,4 +578,4 @@ rows.addEventListener('click', event => { if (event.target.matches('.copy')) nav
 urlFilter.addEventListener('input', applyFilters);
 groupFilter.addEventListener('change', applyFilters);
 document.querySelector('#clear-filters').addEventListener('click', () => { urlFilter.value = ''; groupFilter.value = ''; applyFilters(); });
-loadSites().then(() => pollTrafficJob()).catch(error => showNotice(error.message, true));
+loadSites().then(() => Promise.all([pollTrafficJob(), loadDiscoveryScores()])).catch(error => showNotice(error.message, true));

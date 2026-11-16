@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 
 from .service import SitemapMonitor
-from . import keyword_research, social_research, social_queue, capture_jobs, shared_filters, traffic_image
+from . import keyword_research, social_research, social_queue, capture_jobs, shared_filters, traffic_image, discovery_scores
 
 
 def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[str], str] | None = None) -> Flask:
@@ -389,6 +389,18 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
         for site in sites:
             site["has_traffic_image"] = traffic_image.get(monitor.database_path, site["id"]) is not None
         return jsonify(sites)
+
+    @app.route('/api/discovery-scores', methods=['GET', 'POST'])
+    def discovery_score_endpoint():
+        if request.method == 'GET':
+            return jsonify(discovery_scores.snapshot(monitor))
+        try:
+            payload = request.get_json(silent=True) or {}
+            previous = discovery_scores.snapshot(monitor)
+            parameters = payload.get('parameters', previous['parameters'] if previous else {})
+            return jsonify(discovery_scores.refresh(monitor, parameters))
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
 
     @app.get("/api/template-reports")
     def list_template_reports():
