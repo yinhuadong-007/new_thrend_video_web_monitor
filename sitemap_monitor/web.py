@@ -144,6 +144,18 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
         except Exception as exc:
             return jsonify({'error': str(exc)}), 500
 
+    @app.put('/api/keyword-research/<int:research_id>/social/<platform>/score')
+    def set_manual_social_score(research_id, platform):
+        try:
+            payload = request.get_json(silent=True)
+            if not isinstance(payload, dict) or set(payload) != {'score'}:
+                raise ValueError('请提供平台分数')
+            return jsonify(social_research.save_manual_score(monitor.database_path, research_id, platform, payload['score']))
+        except LookupError as exc:
+            return jsonify({'error': str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+
     @app.delete('/api/keyword-research/<int:research_id>/social/<platform>')
     def delete_social_screenshot(research_id, platform):
         try:

@@ -1,6 +1,41 @@
 from sitemap_monitor import social_research
 
 
+def test_manual_platform_scores_are_independent_and_validated(tmp_path):
+    from sitemap_monitor.web import create_app
+    from sitemap_monitor.keyword_research import create_social_pending
+    db = tmp_path / 'manual.db'
+    app = create_app(db)
+    item = create_social_pending(db, 'Red Cat')
+    client = app.test_client()
+    result = client.put(f'/api/keyword-research/{item}/social/tiktok/score', json={'score': 73})
+    assert result.status_code == 200
+    assert result.json['platforms']['tiktok']['score'] == 73
+    assert result.json['total'] is None
+    result = client.put(f'/api/keyword-research/{item}/social/instagram/score', json={'score': 80})
+    assert result.json['total'] == 153
+    assert result.json['platforms']['instagram']['status'] == 'manual'
+    for invalid in (-1, 101, 1.5, True, '50', None):
+        assert client.put(f'/api/keyword-research/{item}/social/tiktok/score', json={'score': invalid}).status_code == 400
+    assert client.put('/api/keyword-research/99999/social/tiktok/score', json={'score': 50}).status_code == 404
+    assert social_research.get_results(db, item)['total'] == 153
+
+
+def test_manual_override_preserves_screenshot_without_fake_counts(tmp_path):
+    from sitemap_monitor.web import create_app
+    from sitemap_monitor.keyword_research import create_social_pending
+    db = tmp_path / 'manual.db'
+    app = create_app(db)
+    item = create_social_pending(db, 'Cat')
+    social_research.record_capture(db, item, 'tiktok', 'Cat', 'a.png', 'captured')
+    social_research.save_platform_score(db, item, 'tiktok', {'sample_count':10, 'matching_count':5, 'note':'seen'})
+    response = app.test_client().put(f'/api/keyword-research/{item}/social/tiktok/score', json={'score': 65})
+    platform = response.json['platforms']['tiktok']
+    assert platform['screenshot'] == 'a.png'
+    assert platform['score'] == 65
+    assert platform['sample_count'] is None and platform['matching_count'] is None
+
+
 def test_scores_require_both_screenshots_and_derive_total(tmp_path):
     db = tmp_path / 'test.db'
     social_research.initialize(db)

@@ -75,6 +75,23 @@ def get_results(path, research_id):
     return {'platforms': platforms, 'total': total, 'verdict': verdict(total) if total is not None else '待验证'}
 
 
+def save_manual_score(path, research_id, platform, score):
+    if platform not in PLATFORMS or type(score) is not int or not 0 <= score <= 100:
+        raise ValueError('平台分数必须是 0 到 100 的整数')
+    initialize(path)
+    with closing(sqlite3.connect(path, timeout=120)) as db, db:
+        item = db.execute('SELECT keyword_name FROM keyword_research WHERE id=?', (research_id,)).fetchone()
+        if item is None:
+            raise LookupError('关键词不存在')
+        name = item[0]
+        query = name if platform == 'tiktok' else '#' + ''.join(name.split()).lstrip('#')
+        db.execute('''INSERT INTO social_research(research_id,platform,query,status,score,note)
+            VALUES (?,?,?,'manual',?,'手动修改') ON CONFLICT(research_id,platform) DO UPDATE SET
+            status='manual',score=excluded.score,note='手动修改',sample_count=NULL,matching_count=NULL''',
+            (research_id, platform, query, score))
+    return get_results(path, research_id)
+
+
 def save_platform_score(path, research_id, platform, value):
     if platform not in PLATFORMS or not isinstance(value, dict):
         raise ValueError('Invalid platform score')
