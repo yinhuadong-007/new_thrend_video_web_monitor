@@ -1181,7 +1181,7 @@ class SitemapMonitor:
         """Recover an omitted internal preposition only for an otherwise exact slug match."""
         prepositions = {"of", "in", "on", "to", "with", "from", "for", "by", "at",
                         "into", "over", "under", "through", "between", "against", "without"}
-        descriptive_tail = {"ai", "video", "generator", "trend", "template", "templates"}
+        descriptive_tail = {"ai", "video", "generator", "trend", "template", "templates", "meme"}
         slug_words = re.findall(r"[a-z0-9]+", slug.casefold())
         name_words = name.split()
         if len(slug_words) <= len(name_words) or not name_words:
@@ -1327,13 +1327,16 @@ class SitemapMonitor:
         """Remove descriptive tails; keep scene-changing and product/model names."""
         name = cls._clean_keyword_name(value)
         for _ in range(5):
-            next_name = name
+            candidate = re.sub(r"\s+meme$", "", name, flags=re.IGNORECASE).strip()
+            next_name = candidate if candidate else name
             for pattern in (
                 r"\s+(?:AI\s+)?Video(?:\s+Generator)?$",
                 r"\s+AI\s+Generator$",
                 r"\s+AI$",
                 r"\s+Templates?$",
             ):
+                if next_name != name:
+                    break
                 candidate = re.sub(pattern, "", name, flags=re.IGNORECASE).strip()
                 if (candidate != name and len(candidate.split()) >= 2
                         and not candidate.casefold().startswith("ai ")
@@ -1356,14 +1359,17 @@ class SitemapMonitor:
     @staticmethod
     def _keyword_match_key(value: str) -> str:
         tokens = re.findall(r"[a-z0-9]+", value.casefold())
-        while tokens and tokens[-1] in {"ai", "video", "trend", "template", "effect", "generator"}:
+        while tokens and (tokens[-1] in {"ai", "video", "trend", "template", "effect", "generator"}
+                          or (len(tokens) > 1 and tokens[-1] == "meme")):
             tokens.pop()
         return " ".join(tokens)
 
     @classmethod
     def _keyword_from_url(cls, url: str) -> str:
         slug = urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
+        slug = re.sub(r"[-_]meme$", "", slug, flags=re.IGNORECASE)
         slug = re.sub(r"(?:-ai-video-generator|-ai-video|-ai-trend)$", "", slug)
+        slug = re.sub(r"[-_]meme$", "", slug, flags=re.IGNORECASE)
         slug = re.sub(r"[-_]+", " ", slug).strip()
         return cls._clean_keyword_name(slug.title() if slug else "Untitled Template")
 

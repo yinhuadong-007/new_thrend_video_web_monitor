@@ -238,7 +238,7 @@ def create_mcp_server(database_path: Path | str = "data/monitor.db") -> FastMCP:
         items are allowed; order by descending site count, then descending lastmod.
         Give every template item a keyword_name: a concise canonical trend or scene
         name shared by equivalent templates across sites and language variants.
-        Remove descriptive tails such as AI Video and, for a confirmed matching
+        Remove descriptive tails such as Meme and AI Video and, for a confirmed matching
         base scene, Extended. Preserve internal prepositions in the core name,
         such as of in End of Watch, plus meaningful scene and model differences.
         """
@@ -264,7 +264,7 @@ def create_mcp_server(database_path: Path | str = "data/monitor.db") -> FastMCP:
 
         Provide exactly one {normalized_url, keyword_name} for each report item.
         Use the same concise name for the same trend or scene across websites and
-        language variants. Remove descriptive tails such as AI Video and confirmed
+        language variants. Remove descriptive tails such as Meme and AI Video and confirmed
         same-scene Extended variants. Distinct scenes should keep distinct names.
         """
         return monitor.set_report_keyword_names(report_id, labels)

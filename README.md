@@ -96,7 +96,7 @@ Agent 调用 `get_pending_new_url_analyses(limit=100)` 分批读取待分析链�
 
 “模板更新结果”默认按已分析的 Popliqo 单模板关键词排除对应分组；新发现、尚待分析的 Popliqo `/template/` 入口也会先按链接名称临时排除。勾选“显示 Popliqo 已有模板”可查看完整结果。Popliqo 目录页不作为单模板参照；它的链接、Sitemap 时间、首次发现时间和 Agent 结论仍保存在独立参照表中。
 
-关键词展示会合并安全的描述性长尾：例如 `58Th Floor`、`58Th Floor Ai Video` 和 `58Th Floor Extended Ai Video` 归为 `58Th Floor`。`AI Video`、`Video Generator`、`AI Generator`、`AI`、`Template` 等尾词只有在保留明确核心名称时才去除；`Extended`、`Trend`、`Viral` 等只有已存在同名基础场景时才合并。`Dance`、`Filter`、`Effect`、`Transition`、`Prompt`、产品型号和数字版本不自动删除。链接及报告项仍保留原关键词，页面可查看来源名称，避免误合并后丢失原始分析结果；新报告的 Agent 命名说明也使用同一规则。
+关键词展示会合并安全的描述性长尾：例如 `58Th Floor`、`58Th Floor Ai Video` 和 `58Th Floor Extended Ai Video` 归为 `58Th Floor`。末尾的 `Meme` 会在保留核心名称时去除，名称中间的 `Meme` 保留；`AI Video`、`Video Generator`、`AI Generator`、`AI`、`Template` 等尾词只有在保留明确核心名称时才去除；`Extended`、`Trend`、`Viral` 等只有已存在同名基础场景时才合并。`Dance`、`Filter`、`Effect`、`Transition`、`Prompt`、产品型号和数字版本不自动删除。链接及报告项仍保留原关键词，页面可查看来源名称，避免误合并后丢失原始分析结果；新报告的 Agent 命名说明也使用同一规则。
 
 关键词核心名称中间的介词（如 `of`、`in`、`to`、`with`、`from`）必须保留，不把 `End of Watch` 缩成 `End Watch`。若原始名称与 URL slug 的非介词词序完全一致、只缺少中间介词，展示和后续候选提示会从 slug 恢复介词；其他不确定的缩写不自动补词。原始入库名称仍可在链接明细中核对。
 
