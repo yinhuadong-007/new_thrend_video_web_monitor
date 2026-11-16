@@ -32,9 +32,9 @@ def test_server_registers_keyword_label_tool(tmp_path):
         "list_scored_keyword_research", "save_scored_keyword_research", "get_keyword_first_appearance_groups",
         "create_keyword_social_research", "complete_keyword_opportunity_analysis", "save_keyword_social_scores", "save_keyword_social_platform_score",
         "start_social_research_job", "list_social_research_jobs", "claim_social_research_item", "start_capture_job", "get_capture_batch_for_analysis", "get_capture_batch_image", "requeue_social_review_items",
-        "renew_social_research_item", "finish_social_research_item", "retry_social_research_items", "save_claimed_social_platform_score",
+        "renew_social_research_item", "finish_social_research_item", "retry_social_research_items", "save_claimed_social_platform_score", "delete_unloaded_social_screenshot",
     }
-    assert len(tools) == 29
+    assert len(tools) == 30
     schemas = {tool.name: tool.inputSchema for tool in tools}
     assert schemas["refresh_sites_if_needed"]["properties"] == {}
     assert schemas["list_template_reports"]["properties"] == {}
@@ -363,6 +363,29 @@ def test_capture_batch_mcp_returns_only_selected_keywords_and_image(tmp_path):
             assert image.content[0].type == 'image'
             invalid = await client.call_tool('get_capture_batch_image', {'job_id':job['id'], 'research_id':other, 'platform':'instagram'})
             assert invalid.isError
+    asyncio.run(scenario())
+
+
+def test_agent_deletes_only_over_90_percent_unloaded_screenshot(tmp_path):
+    from sitemap_monitor import keyword_research, social_research
+    from sitemap_monitor.mcp_server import create_mcp_server
+    from mcp.shared.memory import create_connected_server_and_client_session
+    db = tmp_path / 'test.db'
+    rid = keyword_research.create_social_pending(db, 'Example')
+    folder = tmp_path / 'social-screenshots'; folder.mkdir()
+    shot = folder / 'test.png'; shot.write_bytes(b'fake image')
+    social_research.record_capture(db, rid, 'instagram', 'Example', shot.name, 'captured')
+    async def scenario():
+        async with create_connected_server_and_client_session(create_mcp_server(db)) as client:
+            args = {'research_id': rid, 'platform': 'instagram', 'screenshot': shot.name, 'total_cards': 10, 'unloaded_cards': 9}
+            assert (await client.call_tool('delete_unloaded_social_screenshot', args)).isError
+            assert shot.exists()
+            args.update(total_cards=0, unloaded_cards=0)
+            assert (await client.call_tool('delete_unloaded_social_screenshot', args)).isError
+            assert shot.exists()
+            args.update(total_cards=12, unloaded_cards=11)
+            assert not (await client.call_tool('delete_unloaded_social_screenshot', args)).isError
+            assert not shot.exists()
     asyncio.run(scenario())
 
 

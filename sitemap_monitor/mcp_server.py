@@ -95,7 +95,7 @@ def create_mcp_server(database_path: Path | str = "data/monitor.db") -> FastMCP:
 
     @server.tool()
     def get_capture_batch_image(job_id: str, research_id: StrictInt, platform: str) -> Image:
-        """Return the saved image for one keyword and platform in the selected capture batch. This does not trigger capture."""
+        """Inspect this image before scoring. Count all visible post cards, including partially visible cards. A blank or solid placeholder or play icon without a visible cover is unloaded even if text or counts appear. If over 90% of cards are unloaded, call delete_unloaded_social_screenshot and leave the platform unscored. An explicit No results page has no cards and is valid evidence for 0/10; do not delete it. This does not trigger capture."""
         job = capture_jobs.get(monitor.database_path, job_id)
         if not job or research_id not in [item[0] for item in json.loads(job['items'])]:
             raise ValueError('Keyword is not in the selected batch')
@@ -110,8 +110,15 @@ def create_mcp_server(database_path: Path | str = "data/monitor.db") -> FastMCP:
         return Image(path=image_path, format='png')
 
     @server.tool()
+    def delete_unloaded_social_screenshot(research_id: StrictInt, platform: str, screenshot: str, total_cards: StrictInt, unloaded_cards: StrictInt) -> dict:
+        """After visual inspection, delete the exact screenshot when more than 90% of its visible post cards have no cover or video image. Supply the screenshot filename from the research record and the counts of all visible cards. Do not call for a No results page, zero cards, login, errors, or uncertain cases. Deletion also clears that platform's score; mark the item needs_review for recapture instead of scoring it zero."""
+        if total_cards <= 0 or unloaded_cards < 0 or unloaded_cards > total_cards or unloaded_cards * 10 <= total_cards * 9:
+            raise ValueError('Deletion requires more than 90% unloaded visible cards')
+        return social_research.delete_screenshot(monitor.database_path, research_id, platform, screenshot)
+
+    @server.tool()
     def claim_social_research_item(job_id: str) -> dict | None:
-        """Claim the next keyword for 30 minutes. Inspect existing captures returned in social, save scores and finish the claim. Start captures separately using start_capture_job or the web page. Expired claims are recovered on the next claim."""
+        """Claim the next keyword for 30 minutes. Visually inspect existing captures before scoring. If over 90% of visible post cards lack images, call delete_unloaded_social_screenshot and finish as needs_review for recapture. Explicit No results pages are valid 0/10, not unloaded screenshots. Start captures separately using start_capture_job or the web page. Expired claims are recovered on the next claim."""
         return social_queue.claim_next(monitor.database_path, job_id)
 
     @server.tool()
