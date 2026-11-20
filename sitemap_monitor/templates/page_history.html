@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>网页更新历史</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body><main class="shell">
+<header><p class="eyebrow">SITEMAP WATCH</p><h1>网页更新历史</h1>
+<p class="intro">按网页查看已保存的抓取记录。lastmod 由站点提供，不代表已验证的正文变更。</p>
+<nav class="page-nav" aria-label="页面导航"><a href="/">站点监控</a><a href="/page-history" aria-current="page">网页更新历史</a><a href="/site-score-comparison">网站数据对比</a><a href="/template-updates">模板更新结果</a><a href="/template-reports">历史模板报告（归档）</a><a href="/keyword-research">关键词趋势分析</a></nav></header>
+<section class="card">
+<form method="get"><label for="site-id">选择站点</label> <select id="site-id" name="site_id"><option value="">请选择站点</option>{% for site in sites %}<option value="{{ site.id }}" {% if selected and selected.id == site.id %}selected{% endif %}>{{ site.name }}</option>{% endfor %}</select> <button type="submit">查看历史</button></form>
+{% if not selected %}<p class="muted">请选择站点查看网页记录。</p>
+{% elif not pages %}<p class="muted">暂无网页记录。</p>
+{% else %}<p class="muted">共 {{ pages|length }} 个网页；仅显示保存过的抓取记录。</p>
+{% for page in pages %}<article class="card"><p>{% if page.url.startswith("https://") or page.url.startswith("http://") %}<a href="{{ page.url }}" target="_blank" rel="noopener noreferrer">{{ page.url }}</a>{% else %}{{ page.url }}{% endif %}</p>
+<p>首次发现：{{ page.history[0].first_seen_at or page.history[-1].captured_at }}　最近记录：{{ page.history[0].captured_at }}　最新记录的 lastmod：{{ page.history[0].lastmod or '未提供' }}</p>
+<details><summary>查看抓取历史</summary>
+<div class="table-wrap"><table><thead><tr><th>抓取时间</th><th>站点提供的 lastmod</th></tr></thead><tbody>{% for record in page.history %}<tr><td>{{ record.captured_at }}</td><td>{{ record.lastmod or '未提供' }}</td></tr>{% endfor %}</tbody></table></div>
+</details></article>{% endfor %}{% endif %}
+</section></main></body></html>

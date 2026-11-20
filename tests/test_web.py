@@ -838,3 +838,21 @@ def test_inventory_page_uses_import_date_when_lastmod_and_first_seen_are_missing
     research = monitor.get_template_inventory(start=datetime(2026,11,3,tzinfo=timezone.utc), end=datetime(2026,11,4,tzinfo=timezone.utc), include_popliqo=True)
     assert research["groups"] == []
     assert "Fallback" in research["unknown_first_time_keywords"]
+
+def test_page_history_groups_snapshots_by_site_and_page(tmp_path):
+    current = [SITEMAP]
+    app = create_app(tmp_path / 'monitor.db', fetch=lambda _: current[0])
+    monitor = app.config['MONITOR']
+    first = monitor.crawl()
+    current[0] = SITEMAP.replace('2026-09-17', '2026-10-01')
+    monitor.crawl()
+    other = monitor.create_site('Other', 'https://other.test/sitemap.xml')
+    client = app.test_client()
+    response = client.get(f'/page-history?site_id={first["site_id"]}')
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert 'https://genematic.ai/' in html
+    assert '2026-09-17' in html and '2026-10-01' in html
+    assert '抓取时间' in html and 'lastmod' in html
+    assert '暂无网页记录' in client.get(f'/page-history?site_id={other["id"]}').get_data(as_text=True)
+    assert client.get('/page-history?site_id=999999').status_code == 404

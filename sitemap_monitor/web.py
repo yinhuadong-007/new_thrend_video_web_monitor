@@ -48,6 +48,34 @@ def create_app(database_path: Path | str = "data/monitor.db", fetch: Callable[[s
     def index():
         return render_template("index.html")
 
+    @app.get("/page-history")
+    def page_history():
+        sites = monitor.list_sites()
+        raw_id = request.args.get("site_id", "")
+        selected = None
+        pages = []
+        if raw_id:
+            if not raw_id.isdigit():
+                return "Invalid site", 400
+            selected = next((site for site in sites if site["id"] == int(raw_id)), None)
+            if selected is None:
+                return "Site not found", 404
+            with monitor._connection() as connection:
+                rows = connection.execute("""SELECT s.normalized_url, s.url, s.lastmod, s.captured_at,
+                    (SELECT c1.finished_at FROM seen_urls seen JOIN crawls c1 ON c1.id = seen.first_seen_crawl_id
+                     WHERE seen.site_id = s.site_id AND seen.url = s.url LIMIT 1) AS first_seen_at
+                    FROM crawl_url_snapshots s JOIN crawls c ON c.id = s.crawl_id AND c.site_id = s.site_id
+                    WHERE s.site_id = ? AND c.status = 'success'
+                    ORDER BY s.crawl_id DESC, s.url""", (selected["id"],)).fetchall()
+            grouped = {}
+            for row in rows:
+                key = row["normalized_url"]
+                if key not in grouped:
+                    grouped[key] = {"url": row["url"], "history": []}
+                grouped[key]["history"].append(dict(row))
+            pages = sorted(grouped.values(), key=lambda page: page["url"].lower())
+        return render_template("page_history.html", sites=sites, selected=selected, pages=pages)
+
     @app.get("/template-updates")
     def template_updates_page():
         return render_template("template_updates.html")
