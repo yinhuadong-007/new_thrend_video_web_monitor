@@ -1,0 +1,3 @@
+# Task 4 re-review package — fix round 1
+
+Verify the Task 4 history-selection race fix. A slower request for an earlier crawl must never overwrite detail state, visible rows, or CSV export for a newer selection. Inspect the guarding mechanism in `static/app.js`, the regression test in `tests/test_web.py`, and adjacent site-switch behavior for new regressions. Also ensure earlier UI requirements remain met. Current claimed verification: 37 pytest tests pass and JavaScript syntax check passes. No Git diff is available. Write PASS or categorized findings to `task-4-rereview.md`; do not edit product code.
